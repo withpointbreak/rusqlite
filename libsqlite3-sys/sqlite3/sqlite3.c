@@ -14665,6 +14665,107 @@ struct fts5_api {
 #endif /* _FTS5_H */
 
 /******** End of fts5.h *********/
+
+/* Private, versioned native ownership ABI. Not an upstream SQLite interface. */
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+#ifdef __cplusplus
+extern "C" {
+#endif
+#define SQLITE_PB_ABI_VERSION 1
+#define SQLITE_PB_CAP_NATIVE_OWNERSHIP 0x01
+#define SQLITE_PB_CAP_EARLY_CONTEXT 0x02
+#define SQLITE_PB_CAP_READONLY_SHM 0x04
+#define SQLITE_PB_CAP_NO_PERSISTENT_MUTATION 0x08
+#define SQLITE_PB_CAP_EXPLICIT_FINISH 0x10
+#define SQLITE_PB_CAP_WRITER_BARRIER 0x20
+#define SQLITE_PB_CAP_QUALIFICATION 0x40
+#define SQLITE_PB_CAP_NO_RETRY_BINDING 0x80
+#define SQLITE_PB_CAP_APPEND_PROTOCOL 0x100
+#define SQLITE_PB_ROLE_MASK_ALL 0x3e
+#define SQLITE_PB_ROLE_MAIN 1
+#define SQLITE_PB_ROLE_WAL 2
+#define SQLITE_PB_ROLE_SHM_MAPPING 3
+#define SQLITE_PB_ROLE_SHM_LOCK 4
+#define SQLITE_PB_ROLE_MAIN_JOURNAL 5
+#define SQLITE_PB_NATIVE_FD 1
+#define SQLITE_PB_NATIVE_WIN_HANDLE 2
+#define SQLITE_PB_PHASE_ADMIT 1
+#define SQLITE_PB_PHASE_VISIT 2
+#define SQLITE_PB_PHASE_RETIRE 3
+#define SQLITE_PB_PROFILE_SELECTED_H0 1
+#define SQLITE_PB_PROFILE_CREATE_INIT 2
+#define SQLITE_PB_PROFILE_REOPEN_INIT 3
+#define SQLITE_PB_PROFILE_CERTIFY 4
+#define SQLITE_PB_PROFILE_READY_RESUME 5
+#define SQLITE_PB_PROFILE_SCHEMA_EMPTY_BEFORE_CREATE 6
+#define SQLITE_PB_PROFILE_ORDINARY_READ_SNAPSHOT 7
+#define SQLITE_PB_PROFILE_NATIVE_DURABILITY_FIXTURE 8
+#define SQLITE_PB_PROFILE_APPEND 9
+#define SQLITE_PB_PROFILE_RECONCILE 10
+
+typedef struct sqlite3_pb_native_v1 sqlite3_pb_native_v1;
+struct sqlite3_pb_native_v1 {
+  unsigned int struct_size;
+  unsigned int role;
+  unsigned int kind;
+  unsigned int phase;
+  sqlite3_uint64 handle;  /* Borrowed only; never duplicate, close or retain it. */
+  sqlite3_uint64 generation; /* One synchronous inventory/admission generation. */
+};
+typedef struct sqlite3_pb_options_v1 sqlite3_pb_options_v1;
+struct sqlite3_pb_options_v1 {
+  unsigned int struct_size;
+  unsigned int abi_version;
+  unsigned int profile;
+  unsigned int flags;     /* Must be zero. */
+  void *context;          /* Stable until explicit native detachment completes. */
+  int (*xNative)(void*, const sqlite3_pb_native_v1*);
+  void (*xTerminal)(void*, int); /* Must not return or unwind across C. */
+  unsigned int reserved[4];     /* Must be zero. */
+};
+typedef struct sqlite3_pb_finish_v1 sqlite3_pb_finish_v1;
+struct sqlite3_pb_finish_v1 {
+  unsigned int struct_size;
+  unsigned int abi_version;
+  unsigned int detached_roles;
+  unsigned int shared_roles;
+  unsigned int closed_roles;
+  int first_error;
+  sqlite3_uint64 generation;
+};
+typedef struct sqlite3_pb_abi_v1 sqlite3_pb_abi_v1;
+struct sqlite3_pb_abi_v1 {
+  unsigned int struct_size;
+  unsigned int abi_version;
+  unsigned int options_size;
+  unsigned int native_size;
+  unsigned int finish_size;
+  unsigned int pointer_bits;
+  sqlite3_uint64 capabilities;
+};
+SQLITE_API const sqlite3_pb_abi_v1 *sqlite3_pb_reader_abi_v1(void);
+/* Opens refuse incomplete capabilities; finish never skips owned cleanup. */
+SQLITE_API int sqlite3_pb_reader_open_v1(
+  const char*, const sqlite3_pb_options_v1*, sqlite3**
+);
+SQLITE_API int sqlite3_pb_reader_visit_v1(sqlite3*, unsigned int);
+SQLITE_API int sqlite3_pb_reader_finish_v1(sqlite3**, sqlite3_pb_finish_v1*);
+SQLITE_API int sqlite3_pb_writer_open_v1(
+  const char*, const sqlite3_pb_options_v1*, sqlite3**
+);
+SQLITE_API int sqlite3_pb_writer_visit_v1(sqlite3*, unsigned int);
+SQLITE_API int sqlite3_pb_writer_barrier_v1(sqlite3*, unsigned int);
+SQLITE_API int sqlite3_pb_writer_finish_v1(sqlite3**, sqlite3_pb_finish_v1*);
+#ifdef SQLITE_POINTBREAK_QUALIFICATION
+SQLITE_API int sqlite3_pb_observer_open_v1(
+  const char*, const sqlite3_pb_options_v1*, sqlite3**
+);
+#endif
+#ifdef __cplusplus
+}
+#endif
+#endif /* SQLITE_POINTBREAK_PRIVATE_ABI */
+
 #endif /* SQLITE3_H */
 
 /************** End of sqlite3.h *********************************************/
@@ -16758,6 +16859,23 @@ SQLITE_PRIVATE int sqlite3OsUnfetch(sqlite3_file *, i64, void *);
 /*
 ** Functions for accessing sqlite3_vfs methods
 */
+/* Internal context is opaque outside the private connection implementation. */
+typedef struct sqlite3PbContext sqlite3PbContext;
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+# define PB_CONTEXT(p) ((p)->pPbContext)
+# define PB_SET_CONTEXT(p,c) ((p)->pPbContext = (c))
+# define PB_READER(p) (PB_CONTEXT(p)!=0 && !PB_CONTEXT(p)->writer)
+# define PB_READER_GUARD(p) do { if( PB_READER(p) ) \
+    return sqlite3PbLatch(PB_CONTEXT(p),SQLITE_READONLY); } while(0)
+#else
+# define PB_CONTEXT(p) ((sqlite3PbContext*)0)
+# define PB_SET_CONTEXT(p,c) ((void)0)
+# define PB_READER(p) 0
+# define PB_READER_GUARD(p) ((void)0)
+#endif
+SQLITE_PRIVATE int sqlite3PbNativeOpen(
+  sqlite3_vfs*, const char*, sqlite3_file*, int, int*, sqlite3PbContext*
+);
 SQLITE_PRIVATE int sqlite3OsOpen(sqlite3_vfs *, const char *, sqlite3_file*, int, int *);
 SQLITE_PRIVATE int sqlite3OsDelete(sqlite3_vfs *, const char *, int);
 SQLITE_PRIVATE int sqlite3OsAccess(sqlite3_vfs *, const char *, int, int *pResOut);
@@ -16925,7 +17043,8 @@ SQLITE_PRIVATE int sqlite3PagerOpen(
   int,
   int,
   int,
-  void(*)(DbPage*)
+  void(*)(DbPage*),
+  sqlite3PbContext*
 );
 SQLITE_PRIVATE int sqlite3PagerClose(Pager *pPager, sqlite3*);
 SQLITE_PRIVATE int sqlite3PagerReadFileheader(Pager*, int, unsigned char*);
@@ -18666,7 +18785,46 @@ typedef int (*sqlite3_xauth)(void*,int,const char*,const char*,const char*,
 /*
 ** Each database connection is an instance of the following structure.
 */
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+/* Owned by one private connection, never by shared nodes or deferred-fd lists. */
+struct sqlite3PbContext {
+  sqlite3_pb_options_v1 options;
+  sqlite3 *db;                 /* Borrowed until SQLite confirms destruction. */
+  sqlite3_uint64 generation;
+  sqlite3_uint64 handles[6];   /* Borrowed identities, never independent owners. */
+  unsigned int kinds[6];
+  unsigned int magic;
+  unsigned int admittedRoles;
+  unsigned int everRoles;
+  unsigned int retiringRoles;
+  unsigned int detachedRoles;
+  unsigned int sharedRoles;
+  unsigned int closedRoles;
+  int firstError;
+  int inCallback;
+  int finishing;
+  sqlite3_stmt *readerBegin; /* One engine-owned bootstrap statement, never exported. */
+  int writer;
+  unsigned int target; /* Closed and immutable after pre-open classification. */
+};
+#define SQLITE_PB_TARGET_LEDGER 1u
+#define SQLITE_PB_TARGET_PROJECTION 2u
+#define SQLITE_PB_CONTEXT_MAGIC 0x50424e31u
+static int sqlite3PbLatch(sqlite3PbContext*, int);
+static void sqlite3PbTerminal(sqlite3PbContext*, int);
+static int sqlite3PbAuthorize(void*,int,const char*,const char*,const char*,const char*);
+static int sqlite3PbVisitNative(sqlite3PbContext*,unsigned int,unsigned int,
+                              unsigned int,sqlite3_uint64);
+static void sqlite3PbBeforeNativeClose(sqlite3PbContext*,unsigned int,
+                                      unsigned int,sqlite3_uint64);
+static void sqlite3PbDetached(sqlite3PbContext*,unsigned int,int);
+static void sqlite3PbShmDetached(sqlite3PbContext*,int,int);
+#endif
+
 struct sqlite3 {
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  sqlite3PbContext *pPbContext; /* Connection-owned; ordinary paths leave NULL. */
+#endif
   sqlite3_vfs *pVfs;            /* OS Interface */
   struct Vdbe *pVdbe;           /* List of active virtual machines */
   CollSeq *pDfltColl;           /* BINARY collseq for the database encoding */
@@ -40443,6 +40601,10 @@ struct UnixUnusedFd {
 typedef struct unixFile unixFile;
 struct unixFile {
   sqlite3_io_methods const *pMethod;  /* Always the first entry */
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  sqlite3PbContext *pPbContext; /* Connection-owned; ordinary paths leave NULL. */
+  unsigned int pbRole;      /* Main/WAL/MainJournal; no shared-node callback. */
+#endif
   sqlite3_vfs *pVfs;                  /* The VFS that created this unixFile */
   unixInodeInfo *pInode;              /* Info about locks on this inode */
   int h;                              /* The file descriptor */
@@ -41637,11 +41799,49 @@ static int unixLogErrorAtLine(
 ** So we don't even try to recover from an EINTR.  Just log the error
 ** and move on.
 */
-static void robust_close(unixFile *pFile, int h, int lineno){
+static void robust_close_owned(unixFile *pFile, int h, int lineno, int deferred){
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( pFile && PB_CONTEXT(pFile) ){
+    sqlite3PbContext *ctx = PB_CONTEXT(pFile);
+    unsigned role;
+    int admitted = 0;
+    if( deferred ){
+      /* Called only while draining SQLite's own pending-fd list. */
+      assert( unixFileMutexHeld(pFile) );
+      if( pFile->pInode==0 || pFile->pInode->nLock!=0 )
+        sqlite3PbTerminal(ctx,SQLITE_IOERR_CLOSE);
+      admitted = 1;
+    }else{
+      for(role=1; role<=5; role++){
+        if( (ctx->admittedRoles&(1u<<role)) && ctx->kinds[role]==SQLITE_PB_NATIVE_FD
+         && ctx->handles[role]==(sqlite3_uint64)h ){
+          if( (ctx->retiringRoles&(1u<<role))==0 )
+            sqlite3PbTerminal(ctx,SQLITE_IOERR_CLOSE);
+          admitted = 1;
+        }
+      }
+      if( !admitted ){
+        struct stat st;
+        /* A confirmed directory cannot alias a POSIX-locked regular SQL file.
+        ** Unknown or unadmitted regular handles must never reach close(). */
+        if( osFstat(h,&st)!=0 || !S_ISDIR(st.st_mode) )
+          sqlite3PbTerminal(ctx,SQLITE_IOERR_CLOSE);
+      }
+    }
+  }
+#else
+  UNUSED_PARAMETER(deferred);
+#endif
   if( osClose(h) ){
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+    if( pFile && PB_CONTEXT(pFile) ) sqlite3PbTerminal(PB_CONTEXT(pFile),SQLITE_IOERR_CLOSE);
+#endif
     unixLogErrorAtLine(SQLITE_IOERR_CLOSE, "close",
                        pFile ? pFile->zPath : 0, lineno);
   }
+}
+static void robust_close(unixFile *pFile, int h, int lineno){
+  robust_close_owned(pFile,h,lineno,0);
 }
 
 /*
@@ -41662,7 +41862,7 @@ static void closePendingFds(unixFile *pFile){
   assert( unixFileMutexHeld(pFile) );
   for(p=pInode->pUnused; p; p=pNext){
     pNext = p->pNext;
-    robust_close(pFile, p->fd, __LINE__);
+    robust_close_owned(pFile, p->fd, __LINE__, 1);
     sqlite3_free(p);
   }
   pInode->pUnused = 0;
@@ -41748,6 +41948,9 @@ static int findInodeInfo(
   ** the first page of the database, no damage is done.
   */
   if( statbuf.st_size==0 && (pFile->fsFlags & SQLITE_FSFLAGS_IS_MSDOS)!=0 ){
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+    if( PB_CONTEXT(pFile) ) return sqlite3PbLatch(PB_CONTEXT(pFile),SQLITE_CANTOPEN);
+#endif
     do{ rc = osWrite(fd, "S", 1); }while( rc<0 && errno==EINTR );
     if( rc!=1 ){
       storeLastErrno(pFile, errno);
@@ -42492,6 +42695,20 @@ static void unixUnmapfile(unixFile *pFd);
 */
 static int closeUnixFile(sqlite3_file *id){
   unixFile *pFile = (unixFile*)id;
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  sqlite3PbContext *pContext = PB_CONTEXT(pFile);
+  unsigned role = pFile->pbRole;
+  int shared = pFile->h<0;
+  if( pContext ){
+    if( role<SQLITE_PB_ROLE_MAIN || role>SQLITE_PB_ROLE_MAIN_JOURNAL )
+      sqlite3PbTerminal(pContext,SQLITE_MISUSE);
+    if( pFile->pShm!=0 ) sqlite3PbTerminal(pContext,SQLITE_IOERR_CLOSE);
+    if( shared && (pContext->retiringRoles&(1u<<role))==0 )
+      sqlite3PbTerminal(pContext,SQLITE_IOERR_CLOSE);
+    if( !shared ) sqlite3PbBeforeNativeClose(pContext,role,SQLITE_PB_NATIVE_FD,
+                                           (sqlite3_uint64)pFile->h);
+  }
+#endif
 #if SQLITE_MAX_MMAP_SIZE>0
   unixUnmapfile(pFile);
 #endif
@@ -42518,6 +42735,9 @@ static int closeUnixFile(sqlite3_file *id){
   OSTRACE(("CLOSE   %-3d\n", pFile->h));
   OpenCounter(-1);
   sqlite3_free(pFile->pPreallocatedUnused);
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( pContext ) sqlite3PbDetached(pContext,role,shared);
+#endif
   memset(pFile, 0, sizeof(unixFile));
   return SQLITE_OK;
 }
@@ -42531,8 +42751,18 @@ static int unixClose(sqlite3_file *id){
   unixInodeInfo *pInode = pFile->pInode;
 
   assert( pInode!=0 );
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( PB_CONTEXT(pFile) ){
+    if( pFile->pShm!=0 ) sqlite3PbTerminal(PB_CONTEXT(pFile),SQLITE_IOERR_CLOSE);
+    sqlite3PbBeforeNativeClose(PB_CONTEXT(pFile),pFile->pbRole,
+                              SQLITE_PB_NATIVE_FD,(sqlite3_uint64)pFile->h);
+  }
+#endif
   verifyDbFile(pFile);
-  unixUnlock(id, NO_LOCK);
+  rc = unixUnlock(id, NO_LOCK);
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( PB_CONTEXT(pFile) && rc!=SQLITE_OK ) sqlite3PbTerminal(PB_CONTEXT(pFile),rc);
+#endif
   assert( unixFileMutexNotheld(pFile) );
   unixEnterMutex();
 
@@ -43835,6 +44065,7 @@ static int unixWrite(
 ){
   unixFile *pFile = (unixFile*)id;
   int wrote = 0;
+  PB_READER_GUARD(pFile);
   assert( id );
   assert( amt>0 );
 
@@ -44102,6 +44333,7 @@ static int unixSync(sqlite3_file *id, int flags){
   int isDataOnly = (flags&SQLITE_SYNC_DATAONLY);
   int isFullsync = (flags&0x0F)==SQLITE_SYNC_FULL;
 
+  PB_READER_GUARD(pFile);
   /* Check that one of SQLITE_SYNC_NORMAL or FULL was passed */
   assert((flags&0x0F)==SQLITE_SYNC_NORMAL
       || (flags&0x0F)==SQLITE_SYNC_FULL
@@ -44148,6 +44380,7 @@ static int unixSync(sqlite3_file *id, int flags){
 static int unixTruncate(sqlite3_file *id, i64 nByte){
   unixFile *pFile = (unixFile *)id;
   int rc;
+  PB_READER_GUARD(pFile);
   assert( pFile );
   SimulateIOError( return SQLITE_IOERR_TRUNCATE );
 
@@ -44327,6 +44560,8 @@ static int unixGetTempname(int nBuf, char *zBuf);
 */
 static int unixFileControl(sqlite3_file *id, int op, void *pArg){
   unixFile *pFile = (unixFile*)id;
+  if( PB_READER(pFile) && op!=SQLITE_FCNTL_LOCKSTATE
+   && op!=SQLITE_FCNTL_LAST_ERRNO && op!=SQLITE_FCNTL_HAS_MOVED ) return SQLITE_NOTFOUND;
   switch( op ){
 #if defined(__linux__) && defined(SQLITE_ENABLE_BATCH_ATOMIC_WRITE)
     case SQLITE_FCNTL_BEGIN_ATOMIC_WRITE: {
@@ -44937,6 +45172,10 @@ static int unixShmSystemLock(
     f.l_len = n;
     res = osSetPosixAdvisoryLock(pShmNode->hShm, &f, pFile);
     if( res==-1 ){
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+      if( PB_CONTEXT(pFile) && lockType==F_UNLCK )
+        sqlite3PbTerminal(PB_CONTEXT(pFile),SQLITE_IOERR_SHMLOCK);
+#endif
 #if defined(SQLITE_ENABLE_SETLK_TIMEOUT) && SQLITE_ENABLE_SETLK_TIMEOUT==1
       rc = (pFile->iBusyTimeout ? SQLITE_BUSY_TIMEOUT : SQLITE_BUSY);
 #else
@@ -44995,6 +45234,59 @@ static int unixShmRegionPerMap(void){
 ** This is not a VFS shared-memory method; it is a utility function called
 ** by VFS shared-memory methods.
 */
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+/* Registry mutex protects association, not a second owner/lock registry. */
+static int sqlite3PbUnixAdmit(
+  unixFile *owner, unsigned role, int fd, unixShmNode *allowed, int newlyOwned
+){
+  sqlite3PbContext *ctx = PB_CONTEXT(owner);
+  unixInodeInfo *inode;
+  struct stat st, other;
+  int rc = SQLITE_OK;
+  if( ctx==0 ) return SQLITE_OK;
+  assert( unixMutexHeld() );
+  if( fd<0 || osFstat(fd,&st)!=0 ) rc = SQLITE_IOERR_FSTAT;
+  for(inode=inodeList; rc==SQLITE_OK && inode; inode=inode->pNext){
+    unixShmNode *node = inode->pShmNode;
+    if( role!=SQLITE_PB_ROLE_MAIN && inode->fileId.dev==st.st_dev
+     && inode->fileId.ino==(u64)st.st_ino ) rc = SQLITE_CANTOPEN;
+    if( rc==SQLITE_OK && node && node!=allowed && node->hShm>=0 ){
+      if( osFstat(node->hShm,&other)!=0 ) rc = SQLITE_IOERR_FSTAT;
+      else if( other.st_dev==st.st_dev && other.st_ino==st.st_ino ) rc = SQLITE_CANTOPEN;
+    }
+  }
+  if( rc==SQLITE_OK ){
+    /* Callback must prove exact native C3, N/Q disjointness and role identity.
+    ** Failed admission of a newly owned handle leaves close safety unknown. */
+    rc = sqlite3PbVisitNative(ctx,role,SQLITE_PB_NATIVE_FD,
+                             SQLITE_PB_PHASE_ADMIT,(sqlite3_uint64)fd);
+  }else sqlite3PbLatch(ctx,rc);
+  if( rc!=SQLITE_OK && newlyOwned ) sqlite3PbTerminal(ctx,rc);
+  return rc;
+}
+static int sqlite3PbUnixShmAdmit(unixFile *owner, unixShmNode *node, int isNew){
+  sqlite3PbContext *ctx = PB_CONTEXT(owner);
+  int rc;
+  if( ctx==0 ) return SQLITE_OK;
+  if( node->hShm<0 || (!ctx->writer && !node->isReadonly)
+   || (ctx->writer && node->isReadonly) ) return sqlite3PbLatch(ctx,SQLITE_READONLY);
+  rc = sqlite3PbUnixAdmit(owner,SQLITE_PB_ROLE_SHM_MAPPING,node->hShm,node,isNew);
+  if( rc==SQLITE_OK ) rc = sqlite3PbUnixAdmit(owner,SQLITE_PB_ROLE_SHM_LOCK,
+                                           node->hShm,node,isNew);
+  return rc;
+}
+static void sqlite3PbUnixShmRetire(unixFile *owner, unixShmNode *node){
+  sqlite3PbContext *ctx = PB_CONTEXT(owner);
+  unsigned role;
+  if( ctx==0 ) return;
+  for(role=SQLITE_PB_ROLE_SHM_MAPPING; role<=SQLITE_PB_ROLE_SHM_LOCK; role++){
+    if( ctx->admittedRoles&(1u<<role) )
+      sqlite3PbBeforeNativeClose(ctx,role,SQLITE_PB_NATIVE_FD,
+                                (sqlite3_uint64)node->hShm);
+  }
+}
+#endif
+
 static void unixShmPurge(unixFile *pFd){
   unixShmNode *p = pFd->pInode->pShmNode;
   assert( unixMutexHeld() );
@@ -45010,7 +45302,11 @@ static void unixShmPurge(unixFile *pFd){
 #endif
     for(i=0; i<p->nRegion; i+=nShmPerMap){
       if( p->hShm>=0 ){
-        osMunmap(p->apRegion[i], p->szRegion);
+        int rc = osMunmap(p->apRegion[i], p->szRegion);
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+        if( PB_CONTEXT(pFd) && rc!=0 ) sqlite3PbTerminal(PB_CONTEXT(pFd),SQLITE_IOERR_SHMMAP);
+#endif
+        UNUSED_PARAMETER(rc);
       }else{
         sqlite3_free(p->apRegion[i]);
       }
@@ -45143,6 +45439,12 @@ static int unixOpenSharedMemory(unixFile *pDbFd){
   unixInodeInfo *pInode;          /* The inode of fd */
   char *zShm;             /* Name of the file used for SHM */
   int nShmFilename;               /* Size of the SHM filename in bytes */
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  sqlite3PbContext *ctx = PB_CONTEXT(pDbFd);
+  int privateNew = 0;
+  if( ctx && (ctx->firstError!=SQLITE_OK || (ctx->everRoles&0x18)!=0) )
+    return sqlite3PbLatch(ctx,SQLITE_CANTOPEN);
+#endif
 
   /* Allocate space for the new unixShm object. */
   p = sqlite3_malloc64( sizeof(*p) );
@@ -45216,6 +45518,27 @@ static int unixOpenSharedMemory(unixFile *pDbFd){
     }
 
     if( pInode->bProcessLock==0 ){
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+      if( ctx ){
+        int flags = (ctx->writer ? O_RDWR|O_CREAT : O_RDONLY)|O_NOFOLLOW|O_CLOEXEC;
+        /* Actual owned SHM open: no normalization or auxiliary fd-fill opens. */
+        do{ pShmNode->hShm = osOpen(zShm,flags,ctx->writer ? 0600 : 0); }
+        while( pShmNode->hShm<0 && errno==EINTR );
+        if( pShmNode->hShm<0 ){
+          rc = sqlite3PbLatch(ctx,SQLITE_CANTOPEN);
+          goto shm_open_err;
+        }
+        pShmNode->isReadonly = !ctx->writer;
+        privateNew = 1;
+        rc = sqlite3PbUnixShmAdmit(pDbFd,pShmNode,1);
+        if( rc!=SQLITE_OK ) goto shm_open_err;
+        if( pShmNode->hShm<3 ){
+          rc = sqlite3PbLatch(ctx,SQLITE_CANTOPEN);
+          goto shm_open_err;
+        }
+      }else
+#endif
+      {
       if( 0==sqlite3_uri_boolean(pDbFd->zPath, "readonly_shm", 0) ){
         pShmNode->hShm = robust_open(zShm, O_RDWR|O_CREAT|O_NOFOLLOW,
                                      (sStat.st_mode&0777));
@@ -45235,12 +45558,21 @@ static int unixOpenSharedMemory(unixFile *pDbFd){
       ** the original owner will not be able to connect.
       */
       robustFchown(pShmNode->hShm, sStat.st_uid, sStat.st_gid);
+      }
 
       rc = unixLockSharedMemory(pDbFd, pShmNode);
       if( rc!=SQLITE_OK && rc!=SQLITE_READONLY_CANTINIT ) goto shm_open_err;
     }
   }
 
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( ctx && !privateNew ){
+    sqlite3_mutex_enter(pShmNode->pShmMutex);
+    rc = sqlite3PbUnixShmAdmit(pDbFd,pShmNode,0);
+    sqlite3_mutex_leave(pShmNode->pShmMutex);
+    if( rc!=SQLITE_OK ) goto shm_open_err;
+  }
+#endif
   /* Make the new connection a child of the unixShmNode */
   p->pShmNode = pShmNode;
 #ifdef SQLITE_DEBUG
@@ -45265,6 +45597,19 @@ static int unixOpenSharedMemory(unixFile *pDbFd){
 
   /* Jump here on any error */
 shm_open_err:
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( ctx ){
+    int shared = pShmNode && pShmNode->nRef>0;
+    sqlite3PbLatch(ctx,rc);
+    if( pShmNode ){
+      sqlite3_mutex_enter(pShmNode->pShmMutex);
+      sqlite3PbUnixShmRetire(pDbFd,pShmNode);
+      sqlite3_mutex_leave(pShmNode->pShmMutex);
+    }
+    unixShmPurge(pDbFd);
+    sqlite3PbShmDetached(ctx,shared,shared);
+  }else
+#endif
   unixShmPurge(pDbFd);       /* This call frees pShmNode if required */
   sqlite3_free(p);
   unixLeaveMutex();
@@ -45303,16 +45648,37 @@ static int unixShmMap(
   int rc = SQLITE_OK;
   int nShmPerMap = unixShmRegionPerMap();
   int nReqRegion;
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  sqlite3PbContext *ctx = PB_CONTEXT(pDbFd);
+  if( ctx ) *pp = 0;
+#endif
 
   /* If the shared-memory file has not yet been opened, open it now. */
   if( pDbFd->pShm==0 ){
     rc = unixOpenSharedMemory(pDbFd);
-    if( rc!=SQLITE_OK ) return rc;
+    if( rc!=SQLITE_OK ){
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+      if( ctx ){
+        if( rc!=SQLITE_READONLY_CANTINIT ) sqlite3PbLatch(ctx,rc);
+        if( ctx->firstError!=SQLITE_OK ) return SQLITE_IOERR_SHMOPEN;
+      }
+#endif
+      return rc;
+    }
   }
 
   p = pDbFd->pShm;
   pShmNode = p->pShmNode;
   sqlite3_mutex_enter(pShmNode->pShmMutex);
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( ctx ){
+    rc = sqlite3PbVisitNative(ctx,SQLITE_PB_ROLE_SHM_MAPPING,SQLITE_PB_NATIVE_FD,
+                             SQLITE_PB_PHASE_VISIT,(sqlite3_uint64)pShmNode->hShm);
+    if( rc==SQLITE_OK ) rc = sqlite3PbVisitNative(ctx,SQLITE_PB_ROLE_SHM_LOCK,
+          SQLITE_PB_NATIVE_FD,SQLITE_PB_PHASE_VISIT,(sqlite3_uint64)pShmNode->hShm);
+    if( rc!=SQLITE_OK ) goto shmpage_out;
+  }
+#endif
   if( pShmNode->isUnlocked ){
     rc = unixLockSharedMemory(pDbFd, pShmNode);
     if( rc!=SQLITE_OK ) goto shmpage_out;
@@ -45344,6 +45710,12 @@ static int unixShmMap(
       }
 
       if( sStat.st_size<nByte ){
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+        if( ctx && !ctx->writer ){
+          rc = sqlite3PbLatch(ctx,SQLITE_READONLY);
+          goto shmpage_out; /* Never attempt a write on a readonly descriptor. */
+        }
+#endif
         /* The requested memory region does not exist. If bExtend is set to
         ** false, exit early. *pp will be set to NULL and SQLITE_OK returned.
         */
@@ -45421,6 +45793,16 @@ shmpage_out:
     *pp = 0;
   }
   if( pShmNode->isReadonly && rc==SQLITE_OK ) rc = SQLITE_READONLY;
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( ctx ){
+    if( rc!=SQLITE_OK && rc!=SQLITE_READONLY && rc!=SQLITE_READONLY_CANTINIT )
+      sqlite3PbLatch(ctx,rc);
+    if( ctx->firstError!=SQLITE_OK ){
+      *pp = 0;
+      rc = SQLITE_IOERR_SHMMAP; /* Do not disguise failed C3 as readonly success. */
+    }
+  }
+#endif
   sqlite3_mutex_leave(pShmNode->pShmMutex);
   return rc;
 }
@@ -45695,6 +46077,9 @@ static int unixShmUnmap(
   unixShmNode *pShmNode;          /* The underlying shared-memory file */
   unixShm **pp;                   /* For looping over sibling connections */
   unixFile *pDbFd;                /* The underlying database file */
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  int shared = 0;
+#endif
 
   pDbFd = (unixFile*)fd;
   p = pDbFd->pShm;
@@ -45707,6 +46092,13 @@ static int unixShmUnmap(
   /* Remove connection p from the set of connections associated
   ** with pShmNode */
   sqlite3_mutex_enter(pShmNode->pShmMutex);
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( PB_CONTEXT(pDbFd) ){
+    if( p->sharedMask || p->exclMask ) sqlite3PbTerminal(PB_CONTEXT(pDbFd),SQLITE_IOERR_SHMLOCK);
+    sqlite3PbUnixShmRetire(pDbFd,pShmNode);
+    deleteFlag = 0;
+  }
+#endif
   for(pp=&pShmNode->pFirst; (*pp)!=p; pp = &(*pp)->pNext){}
   *pp = p->pNext;
 
@@ -45721,12 +46113,18 @@ static int unixShmUnmap(
   unixEnterMutex();
   assert( pShmNode->nRef>0 );
   pShmNode->nRef--;
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  shared = pShmNode->nRef>0;
+#endif
   if( pShmNode->nRef==0 ){
     if( deleteFlag && pShmNode->hShm>=0 ){
       osUnlink(pShmNode->zFilename);
     }
     unixShmPurge(pDbFd);
   }
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  sqlite3PbShmDetached(PB_CONTEXT(pDbFd),shared,shared);
+#endif
   unixLeaveMutex();
 
   return SQLITE_OK;
@@ -45747,7 +46145,11 @@ static int unixShmUnmap(
 static void unixUnmapfile(unixFile *pFd){
   assert( pFd->nFetchOut==0 );
   if( pFd->pMapRegion ){
-    osMunmap(pFd->pMapRegion, pFd->mmapSizeActual);
+    int rc = osMunmap(pFd->pMapRegion, pFd->mmapSizeActual);
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+    if( PB_CONTEXT(pFd) && rc!=0 ) sqlite3PbTerminal(PB_CONTEXT(pFd),SQLITE_IOERR_MMAP);
+#endif
+    UNUSED_PARAMETER(rc);
     pFd->pMapRegion = 0;
     pFd->mmapSize = 0;
     pFd->mmapSizeActual = 0;
@@ -45903,6 +46305,7 @@ static int unixFetch(sqlite3_file *fd, i64 iOff, int nAmt, void **pp){
   unixFile *pFd = (unixFile *)fd;   /* The underlying database file */
 #endif
   *pp = 0;
+  if( PB_CONTEXT((unixFile*)fd) ) return SQLITE_OK;
 
 #if SQLITE_MAX_MMAP_SIZE>0
   if( pFd->mmapSizeMax>0 ){
@@ -46342,6 +46745,13 @@ static int fillInUnixFile(
       ** implicit assumption here is that if fstat() fails, things are in
       ** such bad shape that dropping a lock or two doesn't matter much.
       */
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+      if( PB_CONTEXT(pNew) ){
+        /* Even allocation failure proves no disjointness from SHM/non-SQL owners.
+        ** Do not close an unassociated descriptor under another owner's locks. */
+        sqlite3PbTerminal(PB_CONTEXT(pNew),rc);
+      }
+#endif
       robust_close(pNew, h, __LINE__);
       h = -1;
     }
@@ -46438,6 +46848,24 @@ static int fillInUnixFile(
   }else{
     pId->pMethods = pLockingStyle;
     OpenCounter(+1);
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+    if( PB_CONTEXT(pNew) ){
+      unixEnterMutex();
+      rc = sqlite3PbUnixAdmit(pNew,pNew->pbRole,h,0,1);
+      unixLeaveMutex();
+      if( rc!=SQLITE_OK ) sqlite3PbTerminal(PB_CONTEXT(pNew),rc);
+      if( h<3 ){
+        sqlite3PbContext *ctx = PB_CONTEXT(pNew);
+        sqlite3PbLatch(ctx,SQLITE_CANTOPEN);
+        /* Now associated/admitted: use normal close/defer, never fd-fill opens. */
+        if( pId->pMethods->xClose(pId)!=SQLITE_OK ) sqlite3PbTerminal(ctx,SQLITE_IOERR_CLOSE);
+        return ctx->firstError;
+      }
+#if SQLITE_MAX_MMAP_SIZE>0
+      pNew->mmapSizeMax = 0;
+#endif
+    }
+#endif
     verifyDbFile(pNew);
   }
   return rc;
@@ -46722,12 +47150,13 @@ static int findCreateFileMode(
 ** interface, add the DELETEONCLOSE flag to those specified above for
 ** OpenExclusive().
 */
-static int unixOpen(
+static int unixOpenWithContext(
   sqlite3_vfs *pVfs,           /* The VFS for which this is the xOpen method */
   const char *zPath,           /* Pathname of file to be opened */
   sqlite3_file *pFile,         /* The file descriptor to be filled in */
   int flags,                   /* Input flags to control the opening */
-  int *pOutFlags               /* Output flags returned to SQLite core */
+  int *pOutFlags,              /* Output flags returned to SQLite core */
+  sqlite3PbContext *pPbContext
 ){
   unixFile *p = (unixFile *)pFile;
   int fd = -1;                   /* File descriptor returned by open() */
@@ -46764,6 +47193,16 @@ static int unixOpen(
   */
   char zTmpname[MAX_PATHNAME+2];
   const char *zName = zPath;
+
+  memset(p, 0, sizeof(unixFile));
+  PB_SET_CONTEXT(p, pPbContext);
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( pPbContext ){
+    p->pbRole = (flags&SQLITE_OPEN_MAIN_DB) ? SQLITE_PB_ROLE_MAIN
+              : (flags&SQLITE_OPEN_WAL) ? SQLITE_PB_ROLE_WAL
+              : (flags&SQLITE_OPEN_MAIN_JOURNAL) ? SQLITE_PB_ROLE_MAIN_JOURNAL : 0;
+  }
+#endif
 
   /* Check the following statements are true:
   **
@@ -46806,7 +47245,6 @@ static int unixOpen(
     randomnessPid = osGetpid(0);
     sqlite3_randomness(0,0);
   }
-  memset(p, 0, sizeof(unixFile));
 
 #ifdef SQLITE_ASSERT_NO_FILES
   /* Applications that never read or write a persistent disk files */
@@ -46815,7 +47253,8 @@ static int unixOpen(
 
   if( eType==SQLITE_OPEN_MAIN_DB ){
     UnixUnusedFd *pUnused;
-    pUnused = findReusableFd(zName, flags);
+    /* Private opens never detach an unverified fd from another owner's queue. */
+    pUnused = PB_CONTEXT(p) ? 0 : findReusableFd(zName, flags);
     if( pUnused ){
       fd = pUnused->fd;
     }else{
@@ -46859,12 +47298,24 @@ static int unixOpen(
     mode_t openMode;              /* Permissions to create file with */
     uid_t uid;                    /* Userid for the file */
     gid_t gid;                    /* Groupid for the file */
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+    if( pPbContext ){
+      openMode = isCreate ? 0600 : 0;
+      uid = 0;
+      gid = 0;
+    }else
+#endif
     rc = findCreateFileMode(zName, flags, &openMode, &uid, &gid);
     if( rc!=SQLITE_OK ){
       assert( !p->pPreallocatedUnused );
       assert( eType==SQLITE_OPEN_WAL || eType==SQLITE_OPEN_MAIN_JOURNAL );
       return rc;
     }
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+    if( pPbContext ){
+      do{ fd = osOpen(zName,openFlags|O_CLOEXEC,openMode); }while( fd<0 && errno==EINTR );
+    }else
+#endif
     fd = robust_open(zName, openFlags, openMode);
     OSTRACE(("OPENX   %-3d %s 0%o\n", fd, zName, openFlags));
     assert( !isExclusive || (openFlags & O_CREAT)!=0 );
@@ -46873,7 +47324,7 @@ static int unixOpen(
         /* If unable to create a journal because the directory is not
         ** writable, change the error code to indicate that. */
         rc = SQLITE_READONLY_DIRECTORY;
-      }else if( errno!=EISDIR && isReadWrite ){
+      }else if( errno!=EISDIR && isReadWrite && pPbContext==0 ){
         /* Failed to open the file for read/write access. Try read-only. */
         UnixUnusedFd *pReadonly = 0;
         flags &= ~(SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE);
@@ -46908,7 +47359,8 @@ static int unixOpen(
     ** (probably because SQLite is configured to use 8+3 filename mode) and
     ** in that case we do not want to attempt the chown().
     */
-    if( openMode && (flags & (SQLITE_OPEN_WAL|SQLITE_OPEN_MAIN_JOURNAL))!=0 ){
+    if( pPbContext==0 && openMode
+     && (flags & (SQLITE_OPEN_WAL|SQLITE_OPEN_MAIN_JOURNAL))!=0 ){
       robustFchown(fd, uid, gid);
     }
   }
@@ -47012,6 +47464,13 @@ open_finished:
   return rc;
 }
 
+
+static int unixOpen(
+  sqlite3_vfs *pVfs, const char *zPath, sqlite3_file *pFile,
+  int flags, int *pOutFlags
+){
+  return unixOpenWithContext(pVfs, zPath, pFile, flags, pOutFlags, 0);
+}
 
 /*
 ** Delete the file at zPath. If the dirSync argument is true, fsync()
@@ -49031,6 +49490,10 @@ typedef struct winceLock {
 typedef struct winFile winFile;
 struct winFile {
   const sqlite3_io_methods *pMethod; /*** Must be first ***/
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  sqlite3PbContext *pPbContext; /* Connection-owned; ordinary paths leave NULL. */
+  unsigned int pbRole;      /* Main/WAL/MainJournal; no shared-node callback. */
+#endif
   sqlite3_vfs *pVfs;      /* The VFS used to open this file */
   HANDLE h;               /* Handle for accessing the file */
   u8 locktype;            /* Type of lock currently held on this file */
@@ -51492,6 +51955,14 @@ static int winUnmapfile(winFile*);
 static int winClose(sqlite3_file *id){
   int rc, cnt = 0;
   winFile *pFile = (winFile*)id;
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  sqlite3PbContext *pContext = PB_CONTEXT(pFile);
+  if( pContext ){
+    if( pFile->pShm!=0 ) sqlite3PbTerminal(pContext,SQLITE_IOERR_CLOSE);
+    sqlite3PbBeforeNativeClose(pContext,pFile->pbRole,
+        SQLITE_PB_NATIVE_WIN_HANDLE,(sqlite3_uint64)(ULONG_PTR)pFile->h);
+  }
+#endif
 
   assert( id!=0 );
 #ifndef SQLITE_OMIT_WAL
@@ -51502,11 +51973,17 @@ static int winClose(sqlite3_file *id){
            osGetCurrentProcessId(), pFile, pFile->h));
 
 #if SQLITE_MAX_MMAP_SIZE>0
-  winUnmapfile(pFile);
+  rc = winUnmapfile(pFile);
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( pContext && rc!=SQLITE_OK ) sqlite3PbTerminal(pContext,rc);
+#endif
 #endif
 
   do{
     rc = osCloseHandle(pFile->h);
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+    if( pContext && !rc ) sqlite3PbTerminal(pContext,SQLITE_IOERR_CLOSE);
+#endif
     /* SimulateIOError( rc=0; cnt=MX_CLOSE_ATTEMPT; ); */
   }while( rc==0 && ++cnt < MX_CLOSE_ATTEMPT && (sqlite3_win32_sleep(100), 1) );
 #if SQLITE_OS_WINCE
@@ -51527,6 +52004,13 @@ static int winClose(sqlite3_file *id){
        sqlite3_win32_sleep(100);  /* Wait a little before trying again */
     }
     sqlite3_free(pFile->zDeleteOnClose);
+  }
+#endif
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( pContext ){
+    if( !rc ) sqlite3PbTerminal(pContext,SQLITE_IOERR_CLOSE);
+    sqlite3PbDetached(pContext,pFile->pbRole,0);
+    PB_SET_CONTEXT(pFile,0);
   }
 #endif
   if( rc ){
@@ -51635,6 +52119,7 @@ static int winWrite(
   winFile *pFile = (winFile*)id;  /* File handle */
   int nRetry = 0;                 /* Number of retries */
 
+  PB_READER_GUARD(pFile);
   assert( amt>0 );
   assert( pFile );
   SimulateIOError(return SQLITE_IOERR_WRITE);
@@ -51783,6 +52268,9 @@ static int winTruncate(sqlite3_file *id, sqlite3_int64 nByte){
   DWORD lastErrno;
 #if SQLITE_MAX_MMAP_SIZE>0
   sqlite3_int64 oldMmapSize;
+#endif
+  PB_READER_GUARD(pFile);
+#if SQLITE_MAX_MMAP_SIZE>0
   if( pFile->nFetchOut>0 ){
     /* File truncation is a no-op if there are outstanding memory mapped
     ** pages.  This is because truncating the file means temporarily unmapping
@@ -51884,6 +52372,7 @@ static int winSync(sqlite3_file *id, int flags){
   UNUSED_PARAMETER(id);
 #endif
 
+  PB_READER_GUARD((winFile*)id);
   assert( pFile );
   /* Check that one of SQLITE_SYNC_NORMAL or FULL was passed */
   assert((flags&0x0F)==SQLITE_SYNC_NORMAL
@@ -52391,6 +52880,8 @@ static BOOL winIsDriveLetterAndColon(const char *);
 static int winFileControl(sqlite3_file *id, int op, void *pArg){
   winFile *pFile = (winFile*)id;
   OSTRACE(("FCNTL file=%p, op=%d, pArg=%p\n", pFile->h, op, pArg));
+  if( PB_READER(pFile) && op!=SQLITE_FCNTL_LOCKSTATE
+   && op!=SQLITE_FCNTL_LAST_ERRNO && op!=SQLITE_FCNTL_HAS_MOVED ) return SQLITE_NOTFOUND;
   switch( op ){
     case SQLITE_FCNTL_LOCKSTATE: {
       *(int*)pArg = pFile->locktype;
@@ -52816,7 +53307,9 @@ static int winDelete(sqlite3_vfs *,const char*,int);
 ** This is not a VFS shared-memory method; it is a utility function called
 ** by VFS shared-memory methods.
 */
-static void winShmPurge(sqlite3_vfs *pVfs, int deleteFlag){
+static void winShmPurge(
+  sqlite3_vfs *pVfs, int deleteFlag, sqlite3PbContext *ctx, winShmNode *target
+){
   winShmNode **pp;
   winShmNode *p;
   assert( winShmMutexHeld() );
@@ -52824,19 +53317,38 @@ static void winShmPurge(sqlite3_vfs *pVfs, int deleteFlag){
            osGetCurrentProcessId(), deleteFlag));
   pp = &winShmNodeList;
   while( (p = *pp)!=0 ){
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+    /* This private close owns only target; never attribute other nodes to it. */
+    if( ctx && p!=target ){ pp = &p->pNext; continue; }
+    if( ctx ) deleteFlag = 0;
+#else
+    UNUSED_PARAMETER(ctx);
+    UNUSED_PARAMETER(target);
+#endif
     if( p->pWinShmList==0 ){
       int i;
       if( p->mutex ){ sqlite3_mutex_free(p->mutex); }
       for(i=0; i<p->nRegion; i++){
         BOOL bRc = osUnmapViewOfFile(p->aRegion[i].pMap);
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+        if( ctx && !bRc ) sqlite3PbTerminal(ctx,SQLITE_IOERR_SHMMAP);
+#endif
         OSTRACE(("SHM-PURGE-UNMAP pid=%lu, region=%d, rc=%s\n",
                  osGetCurrentProcessId(), i, bRc ? "ok" : "failed"));
         UNUSED_VARIABLE_VALUE(bRc);
         bRc = osCloseHandle(p->aRegion[i].hMap);
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+        if( ctx && !bRc ) sqlite3PbTerminal(ctx,SQLITE_IOERR_CLOSE);
+#endif
         OSTRACE(("SHM-PURGE-CLOSE pid=%lu, region=%d, rc=%s\n",
                  osGetCurrentProcessId(), i, bRc ? "ok" : "failed"));
         UNUSED_VARIABLE_VALUE(bRc);
       }
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+      if( ctx ){
+        if( !osCloseHandle(p->hSharedShm) ) sqlite3PbTerminal(ctx,SQLITE_IOERR_CLOSE);
+      }else
+#endif
       winHandleClose(p->hSharedShm);
       if( deleteFlag ){
         SimulateIOErrorBenign(1);
@@ -52859,7 +53371,7 @@ static void winShmPurge(sqlite3_vfs *pVfs, int deleteFlag){
 ** pShmNode. Take the lock. Truncate the *-shm file if required.
 ** Return SQLITE_OK if successful, or an SQLite error code otherwise.
 */
-static int winLockSharedMemory(winShmNode *pShmNode, DWORD nMs){
+static int winLockSharedMemory(winShmNode *pShmNode, DWORD nMs, sqlite3PbContext *ctx){
   HANDLE h = pShmNode->hSharedShm;
   int rc = SQLITE_OK;
 
@@ -52876,7 +53388,15 @@ static int winLockSharedMemory(winShmNode *pShmNode, DWORD nMs){
     }
 
     /* Release the EXCLUSIVE lock acquired above. */
-    winUnlockFile(&h, WIN_SHM_DMS, 0, 1, 0);
+    {
+      BOOL unlocked = winUnlockFile(&h, WIN_SHM_DMS, 0, 1, 0);
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+      if( ctx && !unlocked ) sqlite3PbTerminal(ctx,SQLITE_IOERR_SHMLOCK);
+#else
+      UNUSED_PARAMETER(ctx);
+#endif
+      UNUSED_PARAMETER(unlocked);
+    }
   }else if( (rc & 0xFF)==SQLITE_BUSY ){
     rc = SQLITE_OK;
   }
@@ -52899,15 +53419,27 @@ static int winLockSharedMemory(winShmNode *pShmNode, DWORD nMs){
 ** If SQLITE_ENABLE_SETLK_TIMEOUT is defined at build time, then the file
 ** is opened with FILE_FLAG_OVERLAPPED specified. If not, it is not.
 */
-static int winHandleOpen(
+static int winHandleOpenWithContext(
   const char *zUtf8,              /* File to open */
   int *pbReadonly,                /* IN/OUT: True for readonly handle */
-  HANDLE *ph                      /* OUT: New HANDLE for file */
+  HANDLE *ph,                     /* OUT: New HANDLE for file */
+  sqlite3PbContext *ctx
 ){
   int rc = SQLITE_OK;
   void *zConverted = 0;
   int bReadonly = *pbReadonly;
   HANDLE h = INVALID_HANDLE_VALUE;
+  DWORD disposition = OPEN_ALWAYS;
+  DWORD attributes = FILE_ATTRIBUTE_NORMAL;
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( ctx ){
+    *ph = INVALID_HANDLE_VALUE;
+    if( ctx->firstError!=SQLITE_OK ) return ctx->firstError;
+    bReadonly = !ctx->writer;
+    disposition = ctx->writer ? OPEN_ALWAYS : OPEN_EXISTING;
+    attributes |= FILE_FLAG_OPEN_REPARSE_POINT;
+  }
+#endif
 
 #ifdef SQLITE_ENABLE_SETLK_TIMEOUT
   const DWORD flag_overlapped = FILE_FLAG_OVERLAPPED;
@@ -52938,8 +53470,8 @@ static int winHandleOpen(
         (GENERIC_READ | (bReadonly ? 0 : GENERIC_WRITE)),  /* dwDesiredAccess */
         FILE_SHARE_READ | FILE_SHARE_WRITE,        /* dwShareMode */
         NULL,                                      /* lpSecurityAttributes */
-        OPEN_ALWAYS,                               /* dwCreationDisposition */
-        FILE_ATTRIBUTE_NORMAL|flag_overlapped,
+        disposition,                               /* dwCreationDisposition */
+        attributes|flag_overlapped,
         NULL
     );
   }else{
@@ -52950,17 +53482,17 @@ static int winHandleOpen(
         (GENERIC_READ | (bReadonly ? 0 : GENERIC_WRITE)),  /* dwDesiredAccess */
         FILE_SHARE_READ | FILE_SHARE_WRITE,        /* dwShareMode */
         NULL,                                      /* lpSecurityAttributes */
-        OPEN_ALWAYS,                               /* dwCreationDisposition */
-        FILE_ATTRIBUTE_NORMAL|flag_overlapped,
+        disposition,                               /* dwCreationDisposition */
+        attributes|flag_overlapped,
         NULL
     );
 #endif
   }
 
   if( h==INVALID_HANDLE_VALUE ){
-    if( bReadonly==0 ){
+    if( bReadonly==0 && ctx==0 ){
       bReadonly = 1;
-      rc = winHandleOpen(zUtf8, &bReadonly, &h);
+      rc = winHandleOpenWithContext(zUtf8, &bReadonly, &h, 0);
     }else{
       rc = SQLITE_CANTOPEN_BKPT;
     }
@@ -52973,6 +53505,59 @@ static int winHandleOpen(
   return rc;
 }
 
+static int winHandleOpen(const char *z, int *readonly, HANDLE *handle){
+  return winHandleOpenWithContext(z,readonly,handle,0);
+}
+
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+static int sqlite3PbWinAdmit(sqlite3PbContext *ctx, unsigned role, HANDLE h, int isNew){
+  int rc;
+  if( h==NULL || h==INVALID_HANDLE_VALUE ){
+    if( isNew ) sqlite3PbTerminal(ctx,SQLITE_CANTOPEN);
+    return sqlite3PbLatch(ctx,SQLITE_CANTOPEN);
+  }
+  rc = sqlite3PbVisitNative(ctx,role,SQLITE_PB_NATIVE_WIN_HANDLE,
+                           SQLITE_PB_PHASE_ADMIT,(sqlite3_uint64)(ULONG_PTR)h);
+  /* No failure return may dispose a newly acquired unverified handle. */
+  if( rc!=SQLITE_OK && isNew ) sqlite3PbTerminal(ctx,rc);
+  return rc;
+}
+static void sqlite3PbWinShmRetire(sqlite3PbContext *ctx, winShmNode *node, HANDLE lock){
+  if( ctx->admittedRoles&(1u<<SQLITE_PB_ROLE_SHM_MAPPING) )
+    sqlite3PbBeforeNativeClose(ctx,SQLITE_PB_ROLE_SHM_MAPPING,SQLITE_PB_NATIVE_WIN_HANDLE,
+                              (sqlite3_uint64)(ULONG_PTR)node->hSharedShm);
+  if( ctx->admittedRoles&(1u<<SQLITE_PB_ROLE_SHM_LOCK) )
+    sqlite3PbBeforeNativeClose(ctx,SQLITE_PB_ROLE_SHM_LOCK,SQLITE_PB_NATIVE_WIN_HANDLE,
+                              (sqlite3_uint64)(ULONG_PTR)lock);
+}
+static int sqlite3PbWinCloseSharedMemory(winFile *owner){
+  sqlite3PbContext *ctx = PB_CONTEXT(owner);
+  winShm *connection = owner->pShm, **link;
+  winShmNode *node = connection->pShmNode;
+  int shared, sharedLock = node->bUseSharedLockHandle;
+  HANDLE lock = sharedLock ? node->hSharedShm : connection->hShm;
+  winShmEnterMutex();
+  sqlite3_mutex_enter(node->mutex);
+  if( connection->sharedMask || connection->exclMask )
+    sqlite3PbTerminal(ctx,SQLITE_IOERR_SHMLOCK);
+  sqlite3PbWinShmRetire(ctx,node,lock);
+  if( !sharedLock && !osCloseHandle(connection->hShm) )
+    sqlite3PbTerminal(ctx,SQLITE_IOERR_CLOSE);
+  for(link=&node->pWinShmList; *link!=connection; link=&(*link)->pWinShmNext){
+    if( *link==0 ) sqlite3PbTerminal(ctx,SQLITE_IOERR_CLOSE);
+  }
+  *link = connection->pWinShmNext;
+  shared = node->pWinShmList!=0;
+  sqlite3_mutex_leave(node->mutex);
+  winShmPurge(owner->pVfs,0,ctx,node);
+  sqlite3PbShmDetached(ctx,shared,shared && sharedLock);
+  owner->pShm = 0;
+  sqlite3_free(connection);
+  winShmLeaveMutex();
+  return SQLITE_OK;
+}
+#endif
+
 /*
 ** Close pDbFd's connection to shared-memory.  Delete the underlying
 ** *-shm file if deleteFlag is true.
@@ -52984,6 +53569,9 @@ static int winCloseSharedMemory(winFile *pDbFd, int deleteFlag){
 
   p = pDbFd->pShm;
   if( p==0 ) return SQLITE_OK;
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( PB_CONTEXT(pDbFd) ) return sqlite3PbWinCloseSharedMemory(pDbFd);
+#endif
   if( p->hShm!=INVALID_HANDLE_VALUE ){
     osCloseHandle(p->hShm);
   }
@@ -52997,7 +53585,7 @@ static int winCloseSharedMemory(winFile *pDbFd, int deleteFlag){
   *pp = p->pWinShmNext;
   sqlite3_mutex_leave(pShmNode->mutex);
 
-  winShmPurge(pDbFd->pVfs, deleteFlag);
+  winShmPurge(pDbFd->pVfs, deleteFlag, 0, 0);
   winShmLeaveMutex();
 
   /* Free the connection p */
@@ -53028,6 +53616,96 @@ static int winIsUNCPath(const char *zFile){
   return sqlite3_win_test_unc_locking;
 }
 
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+/* Allocate before opening; link only after both borrowed roles are admitted. */
+static int sqlite3PbWinOpenSharedMemory(winFile *owner){
+  sqlite3PbContext *ctx = PB_CONTEXT(owner);
+  winShm *connection;
+  winShmNode *fresh, *node;
+  int rc = SQLITE_OK, isNew = 0, nName = sqlite3Strlen30(owner->zPath);
+  if( ctx->firstError!=SQLITE_OK || (ctx->everRoles&0x18)!=0 )
+    return sqlite3PbLatch(ctx,SQLITE_CANTOPEN);
+  connection = sqlite3MallocZero(sizeof(*connection));
+  fresh = sqlite3MallocZero(sizeof(*fresh)+(i64)nName+17);
+  if( connection==0 || fresh==0 ){
+    sqlite3_free(connection);
+    sqlite3_free(fresh);
+    return sqlite3PbLatch(ctx,SQLITE_NOMEM);
+  }
+  connection->hShm = INVALID_HANDLE_VALUE;
+  fresh->hSharedShm = INVALID_HANDLE_VALUE;
+  fresh->zFilename = (char*)&fresh[1];
+  fresh->isUnlocked = 1;
+  fresh->isReadonly = !ctx->writer;
+  fresh->bUseSharedLockHandle = winIsUNCPath(owner->zPath);
+  sqlite3_snprintf(nName+15,fresh->zFilename,"%s-shm",owner->zPath);
+  sqlite3FileSuffix3(owner->zPath,fresh->zFilename);
+  winShmEnterMutex();
+  for(node=winShmNodeList; node; node=node->pNext){
+    if( sqlite3StrICmp(node->zFilename,fresh->zFilename)==0 ) break;
+  }
+  if( node==0 ){
+    node = fresh;
+    isNew = 1;
+    if( sqlite3GlobalConfig.bCoreMutex ){
+      node->mutex = sqlite3_mutex_alloc(SQLITE_MUTEX_FAST);
+      if( node->mutex==0 ) rc = SQLITE_NOMEM;
+    }
+    if( rc==SQLITE_OK ) rc = winHandleOpenWithContext(node->zFilename,
+                             &node->isReadonly,&node->hSharedShm,ctx);
+  }
+  sqlite3_mutex_enter(node->mutex);
+  if( rc==SQLITE_OK && ((!ctx->writer && !node->isReadonly)
+                       || (ctx->writer && node->isReadonly)) ) rc = SQLITE_READONLY;
+  if( rc==SQLITE_OK ) rc = sqlite3PbWinAdmit(ctx,SQLITE_PB_ROLE_SHM_MAPPING,
+                                          node->hSharedShm,isNew);
+  if( rc==SQLITE_OK ){
+    connection->bReadonly = !ctx->writer;
+    if( node->bUseSharedLockHandle ){
+      rc = sqlite3PbWinAdmit(ctx,SQLITE_PB_ROLE_SHM_LOCK,node->hSharedShm,isNew);
+    }else{
+      rc = winHandleOpenWithContext(node->zFilename,&connection->bReadonly,
+                                   &connection->hShm,ctx);
+      if( rc==SQLITE_OK ) rc = sqlite3PbWinAdmit(ctx,SQLITE_PB_ROLE_SHM_LOCK,
+                                              connection->hShm,1);
+    }
+  }
+  if( rc==SQLITE_OK ){
+    connection->pShmNode = node;
+    connection->pWinShmNext = node->pWinShmList;
+    node->pWinShmList = connection;
+#if defined(SQLITE_DEBUG) || defined(SQLITE_HAVE_OS_TRACE)
+    connection->id = node->nextShmId++;
+#endif
+    if( isNew ){
+      node->pNext = winShmNodeList;
+      winShmNodeList = node;
+      fresh = 0;
+    }
+    owner->pShm = connection;
+  }else{
+    sqlite3PbLatch(ctx,rc);
+    sqlite3PbWinShmRetire(ctx,node,node->bUseSharedLockHandle ? node->hSharedShm
+                                                          : connection->hShm);
+    if( connection->hShm!=INVALID_HANDLE_VALUE ){
+      if( !osCloseHandle(connection->hShm) ) sqlite3PbTerminal(ctx,SQLITE_IOERR_CLOSE);
+    }
+    if( isNew && node->hSharedShm!=INVALID_HANDLE_VALUE ){
+      if( !osCloseHandle(node->hSharedShm) ) sqlite3PbTerminal(ctx,SQLITE_IOERR_CLOSE);
+    }
+    sqlite3PbShmDetached(ctx,!isNew,!isNew && node->bUseSharedLockHandle);
+    sqlite3_free(connection);
+  }
+  sqlite3_mutex_leave(node->mutex);
+  if( fresh ){
+    if( isNew ) sqlite3_mutex_free(fresh->mutex);
+    sqlite3_free(fresh);
+  }
+  winShmLeaveMutex();
+  return rc;
+}
+#endif
+
 /*
 ** Open the shared-memory area associated with database file pDbFd.
 */
@@ -53039,6 +53717,9 @@ static int winOpenSharedMemory(winFile *pDbFd){
   int nName;                         /* Size of zName in bytes */
 
   assert( pDbFd->pShm==0 );    /* Not previously opened */
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( PB_CONTEXT(pDbFd) ) return sqlite3PbWinOpenSharedMemory(pDbFd);
+#endif
 
   /* Allocate space for the new sqlite3_shm object.  Also speculatively
   ** allocate space for a new winShmNode and filename.  */
@@ -53237,6 +53918,10 @@ static int winShmLock(
 
       if( h!=INVALID_HANDLE_VALUE ){
         rc = winHandleUnlock(h, ofst+WIN_SHM_BASE, n);
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+        if( PB_CONTEXT(pDbFd) && rc!=SQLITE_OK )
+          sqlite3PbTerminal(PB_CONTEXT(pDbFd),SQLITE_IOERR_SHMLOCK);
+#endif
       }
 
       /* If successful, also clear the bits in sharedMask/exclMask */
@@ -53340,20 +54025,42 @@ static int winShmMap(
   DWORD protect = PAGE_READWRITE;
   DWORD flags = FILE_MAP_WRITE | FILE_MAP_READ;
   int rc = SQLITE_OK;
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  sqlite3PbContext *ctx = PB_CONTEXT(pDbFd);
+  if( ctx ) *pp = 0;
+#endif
 
   if( !pShm ){
     rc = winOpenSharedMemory(pDbFd);
-    if( rc!=SQLITE_OK ) return rc;
+    if( rc!=SQLITE_OK ){
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+      if( ctx ){
+        if( rc!=SQLITE_READONLY_CANTINIT ) sqlite3PbLatch(ctx,rc);
+        if( ctx->firstError!=SQLITE_OK ) return SQLITE_IOERR_SHMOPEN;
+      }
+#endif
+      return rc;
+    }
     pShm = pDbFd->pShm;
     assert( pShm!=0 );
   }
   pShmNode = pShm->pShmNode;
 
   sqlite3_mutex_enter(pShmNode->mutex);
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( ctx ){
+    HANDLE lock = pShmNode->bUseSharedLockHandle ? pShmNode->hSharedShm : pShm->hShm;
+    rc = sqlite3PbVisitNative(ctx,SQLITE_PB_ROLE_SHM_MAPPING,SQLITE_PB_NATIVE_WIN_HANDLE,
+                  SQLITE_PB_PHASE_VISIT,(sqlite3_uint64)(ULONG_PTR)pShmNode->hSharedShm);
+    if( rc==SQLITE_OK ) rc = sqlite3PbVisitNative(ctx,SQLITE_PB_ROLE_SHM_LOCK,
+                  SQLITE_PB_NATIVE_WIN_HANDLE,SQLITE_PB_PHASE_VISIT,(sqlite3_uint64)(ULONG_PTR)lock);
+    if( rc!=SQLITE_OK ) goto shmpage_out;
+  }
+#endif
   if( pShmNode->isUnlocked ){
     /* Take the DMS lock. */
     assert( pShmNode->nRegion==0 );
-    rc = winLockSharedMemory(pShmNode, winFileBusyTimeout(pDbFd));
+    rc = winLockSharedMemory(pShmNode, winFileBusyTimeout(pDbFd), PB_CONTEXT(pDbFd));
     if( rc!=SQLITE_OK ) goto shmpage_out;
   }
 
@@ -53377,6 +54084,12 @@ static int winShmMap(
     }
 
     if( sz<nByte ){
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+      if( ctx && !ctx->writer ){
+        rc = sqlite3PbLatch(ctx,SQLITE_READONLY);
+        goto shmpage_out; /* No truncate or implicit mapping-size extension. */
+      }
+#endif
       /* The requested memory region does not exist. If isWrite is set to
       ** zero, exit early. *pp will be set to NULL and SQLITE_OK returned.
       **
@@ -53431,7 +54144,13 @@ static int winShmMap(
         pShmNode->lastErrno = osGetLastError();
         rc = winLogError(SQLITE_IOERR_SHMMAP, pShmNode->lastErrno,
                          "winShmMap3", pDbFd->zPath);
-        if( hMap ) osCloseHandle(hMap);
+        if( hMap ){
+          BOOL closed = osCloseHandle(hMap);
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+          if( ctx && !closed ) sqlite3PbTerminal(ctx,SQLITE_IOERR_CLOSE);
+#endif
+          UNUSED_PARAMETER(closed);
+        }
         goto shmpage_out;
       }
 
@@ -53453,6 +54172,16 @@ shmpage_out:
   if( pShmNode->isReadonly && rc==SQLITE_OK ){
     rc = SQLITE_READONLY;
   }
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( ctx ){
+    if( rc!=SQLITE_OK && rc!=SQLITE_READONLY && rc!=SQLITE_READONLY_CANTINIT )
+      sqlite3PbLatch(ctx,rc);
+    if( ctx->firstError!=SQLITE_OK ){
+      *pp = 0;
+      rc = SQLITE_IOERR_SHMMAP;
+    }
+  }
+#endif
   sqlite3_mutex_leave(pShmNode->mutex);
   return rc;
 }
@@ -53614,6 +54343,7 @@ static int winFetch(sqlite3_file *fd, i64 iOff, int nAmt, void **pp){
   winFile *pFd = (winFile*)fd;   /* The underlying database file */
 #endif
   *pp = 0;
+  if( PB_CONTEXT((winFile*)fd) ) return SQLITE_OK;
 
   OSTRACE(("FETCH pid=%lu, pFile=%p, offset=%lld, amount=%d, pp=%p\n",
            osGetCurrentProcessId(), fd, iOff, nAmt, pp));
@@ -54057,12 +54787,13 @@ static int winAccess(
 /*
 ** Open a file.
 */
-static int winOpen(
+static int winOpenWithContext(
   sqlite3_vfs *pVfs,        /* Used to get maximum path length and AppData */
   const char *zName,        /* Name of the file (UTF-8) */
   sqlite3_file *id,         /* Write the SQLite file handle here */
   int flags,                /* Open mode flags */
-  int *pOutFlags            /* Status return flags */
+  int *pOutFlags,           /* Status return flags */
+  sqlite3PbContext *pPbContext
 ){
   HANDLE h;
   DWORD lastErrno = 0;
@@ -54135,7 +54866,15 @@ static int winOpen(
 
   assert( pFile!=0 );
   memset(pFile, 0, sizeof(winFile));
+  PB_SET_CONTEXT(pFile, pPbContext);
   pFile->h = INVALID_HANDLE_VALUE;
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( pPbContext ){
+    pFile->pbRole = (flags&SQLITE_OPEN_MAIN_DB) ? SQLITE_PB_ROLE_MAIN
+                  : (flags&SQLITE_OPEN_WAL) ? SQLITE_PB_ROLE_WAL
+                  : (flags&SQLITE_OPEN_MAIN_JOURNAL) ? SQLITE_PB_ROLE_MAIN_JOURNAL : 0;
+  }
+#endif
 
   /* If the second argument to this function is NULL, generate a
   ** temporary file name to use
@@ -54218,6 +54957,9 @@ static int winOpen(
   dwFlagsAndAttributes |= FILE_FLAG_RANDOM_ACCESS;
 #endif
 
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( pPbContext ) dwFlagsAndAttributes |= FILE_FLAG_OPEN_REPARSE_POINT;
+#endif
   if( osIsNT() ){
     do{
       h = osCreateFileW((LPCWSTR)zConverted,
@@ -54227,6 +54969,7 @@ static int winOpen(
                         dwFlagsAndAttributes,
                         NULL);
       if( h!=INVALID_HANDLE_VALUE ) break;
+      if( pPbContext ){ lastErrno = osGetLastError(); break; }
       if( isReadWrite ){
         int rc2;
         sqlite3BeginBenignMalloc();
@@ -54246,6 +54989,7 @@ static int winOpen(
                         dwFlagsAndAttributes,
                         NULL);
       if( h!=INVALID_HANDLE_VALUE ) break;
+      if( pPbContext ){ lastErrno = osGetLastError(); break; }
       if( isReadWrite ){
         int rc2;
         sqlite3BeginBenignMalloc();
@@ -54264,7 +55008,7 @@ static int winOpen(
   if( h==INVALID_HANDLE_VALUE ){
     sqlite3_free(zConverted);
     sqlite3_free(zTmpname);
-    if( isReadWrite && isRO && !isExclusive ){
+    if( pPbContext==0 && isReadWrite && isRO && !isExclusive ){
       return winOpen(pVfs, zName, id,
          ((flags|SQLITE_OPEN_READONLY) &
                      ~(SQLITE_OPEN_CREATE|SQLITE_OPEN_READWRITE)),
@@ -54329,11 +55073,21 @@ static int winOpen(
   pFile->hMap = NULL;
   pFile->pMapRegion = 0;
   pFile->mmapSize = 0;
-  pFile->mmapSizeMax = sqlite3GlobalConfig.szMmap;
+  pFile->mmapSizeMax = pPbContext ? 0 : sqlite3GlobalConfig.szMmap;
 #endif
 
   OpenCounter(+1);
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( PB_CONTEXT(pFile) ) rc = sqlite3PbWinAdmit(PB_CONTEXT(pFile),pFile->pbRole,h,1);
+#endif
   return rc;
+}
+
+static int winOpen(
+  sqlite3_vfs *pVfs, const char *zName, sqlite3_file *id,
+  int flags, int *pOutFlags
+){
+  return winOpenWithContext(pVfs, zName, id, flags, pOutFlags, 0);
 }
 
 /*
@@ -55277,6 +56031,100 @@ SQLITE_API int sqlite3_os_end(void){
 #endif /* SQLITE_OS_WIN */
 
 /************** End of os_win.c **********************************************/
+
+/* Private dispatch never registers a VFS or changes the public xOpen signature. */
+SQLITE_PRIVATE int sqlite3PbNativeOpen(
+  sqlite3_vfs *pVfs, const char *zPath, sqlite3_file *pFile,
+  int flags, int *pOutFlags, sqlite3PbContext *pContext
+){
+  if( pContext==0 ) return sqlite3OsOpen(pVfs,zPath,pFile,flags,pOutFlags);
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( pContext->firstError!=SQLITE_OK ) return pContext->firstError;
+  if( zPath==0 || pFile==0 || pVfs==0 ){
+    return pContext->firstError = SQLITE_MISUSE;
+  }
+  {
+    int type, mode;
+    unsigned role;
+    /* Reject forbidden input bits before the upstream mask could hide them. */
+    if( flags&(SQLITE_OPEN_DELETEONCLOSE|SQLITE_OPEN_MEMORY|SQLITE_OPEN_URI) )
+      return sqlite3PbLatch(pContext,SQLITE_CANTOPEN);
+    /* Mirror the upstream core-to-VFS mask, then reject unsupported classes. */
+    flags &= 0x1087f7f;
+    type = flags&0x0fff00;
+    mode = flags&(SQLITE_OPEN_READONLY|SQLITE_OPEN_READWRITE);
+    if( (flags&~(SQLITE_OPEN_READONLY|SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE
+                |SQLITE_OPEN_EXCLUSIVE|SQLITE_OPEN_MAIN_DB|SQLITE_OPEN_WAL
+                |SQLITE_OPEN_MAIN_JOURNAL|SQLITE_OPEN_NOFOLLOW))!=0
+     || (type!=SQLITE_OPEN_MAIN_DB && type!=SQLITE_OPEN_WAL && type!=SQLITE_OPEN_MAIN_JOURNAL)
+     || ((flags&SQLITE_OPEN_EXCLUSIVE) && !(flags&SQLITE_OPEN_CREATE))
+     || (type==SQLITE_OPEN_MAIN_DB && (flags&SQLITE_OPEN_CREATE))
+     || (!pContext->writer && (mode!=SQLITE_OPEN_READONLY
+           || (flags&(SQLITE_OPEN_CREATE|SQLITE_OPEN_EXCLUSIVE))
+           || type==SQLITE_OPEN_MAIN_JOURNAL))
+     || (pContext->writer && mode!=SQLITE_OPEN_READWRITE)
+    ) return sqlite3PbLatch(pContext,SQLITE_CANTOPEN);
+    role = type==SQLITE_OPEN_MAIN_DB ? SQLITE_PB_ROLE_MAIN
+         : type==SQLITE_OPEN_WAL ? SQLITE_PB_ROLE_WAL : SQLITE_PB_ROLE_MAIN_JOURNAL;
+    if( role!=SQLITE_PB_ROLE_MAIN_JOURNAL && (pContext->everRoles&(1u<<role)) )
+      return sqlite3PbLatch(pContext,SQLITE_CANTOPEN);
+  }
+#if SQLITE_OS_UNIX
+  if( pVfs->xOpen==unixOpen && pVfs->pAppData==(void*)&posixIoFinder
+   && (strcmp(pVfs->zName,"unix-posix")==0 || strcmp(pVfs->zName,"unix")==0)
+   && pVfs->szOsFile==sizeof(unixFile)
+  ) return sqlite3PbLatch(pContext,
+           unixOpenWithContext(pVfs,zPath,pFile,flags,pOutFlags,pContext));
+#elif SQLITE_OS_WIN && defined(SQLITE_WIN32_HAS_WIDE)
+  if( pVfs->xOpen==winOpen && pVfs->pAppData==&winAppData
+   && strcmp(pVfs->zName,"win32-longpath")==0
+   && pVfs->szOsFile==sizeof(winFile)
+  ) return sqlite3PbLatch(pContext,
+           winOpenWithContext(pVfs,zPath,pFile,flags,pOutFlags,pContext));
+#endif
+  return pContext->firstError = SQLITE_CANTOPEN;
+#else
+  return SQLITE_MISUSE;
+#endif
+}
+/* Exact presence, including empty files; this is not native identity proof. */
+static int sqlite3PbPathExists(
+  sqlite3_vfs *vfs, const char *path, int *exists, sqlite3PbContext *ctx
+){
+  if( ctx==0 ) return sqlite3OsAccess(vfs,path,SQLITE_ACCESS_EXISTS,exists);
+  *exists = 0;
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+#if SQLITE_OS_UNIX
+  {
+    struct stat st;
+    if( osLstat(path,&st)==0 ){
+      *exists = 1;
+      return SQLITE_OK;
+    }
+    if( errno==ENOENT ) return SQLITE_OK;
+  }
+#elif SQLITE_OS_WIN && defined(SQLITE_WIN32_HAS_WIDE)
+  {
+    WIN32_FILE_ATTRIBUTE_DATA data;
+    void *wide = winConvertFromUtf8Filename(path);
+    DWORD error;
+    int ok;
+    if( wide==0 ) return sqlite3PbLatch(ctx,SQLITE_NOMEM);
+    ok = osGetFileAttributesExW((LPCWSTR)wide,GetFileExInfoStandard,&data);
+    error = ok ? ERROR_SUCCESS : osGetLastError();
+    sqlite3_free(wide);
+    if( ok ){
+      *exists = 1;
+      return SQLITE_OK;
+    }
+    if( error==ERROR_FILE_NOT_FOUND ) return SQLITE_OK;
+  }
+#endif
+  return sqlite3PbLatch(ctx,SQLITE_IOERR_ACCESS);
+#else
+  return SQLITE_MISUSE;
+#endif
+}
 /************** Begin file memdb.c *******************************************/
 /*
 ** 2016-09-07
@@ -59491,7 +60339,7 @@ SQLITE_PRIVATE int sqlite3RowSetTest(RowSet *pRowSet, int iBatch, sqlite3_int64 
 #define CKPT_SYNC_FLAGS(X)  (((X)>>2)&0x03)
 
 #ifdef SQLITE_OMIT_WAL
-# define sqlite3WalOpen(x,y,z)                   0
+# define sqlite3WalOpen(a,b,c,d,e,f,g)           0
 # define sqlite3WalLimit(x,y)
 # define sqlite3WalClose(v,w,x,y,z)              0
 # define sqlite3WalBeginReadTransaction(y,z)     0
@@ -59521,7 +60369,7 @@ SQLITE_PRIVATE int sqlite3RowSetTest(RowSet *pRowSet, int iBatch, sqlite3_int64 
 typedef struct Wal Wal;
 
 /* Open and close a connection to a write-ahead log. */
-SQLITE_PRIVATE int sqlite3WalOpen(sqlite3_vfs*, sqlite3_file*, const char *, int, i64, Wal**);
+SQLITE_PRIVATE int sqlite3WalOpen(sqlite3_vfs*, sqlite3_file*, const char *, int, i64, Wal**, sqlite3PbContext*);
 SQLITE_PRIVATE int sqlite3WalClose(Wal *pWal, sqlite3*, int sync_flags, int, u8 *);
 
 /* Set the limiting size of a WAL file. */
@@ -60222,6 +61070,9 @@ struct PagerSavepoint {
 **   meaning that the 0x04 and 0x08 bits are both zero.
 */
 struct Pager {
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  sqlite3PbContext *pPbContext; /* Connection-owned; ordinary paths leave NULL. */
+#endif
   sqlite3_vfs *pVfs;          /* OS functions to use for IO */
   u8 exclusiveMode;           /* Boolean. True if locking_mode==EXCLUSIVE */
   u8 journalMode;             /* One of the PAGER_JOURNALMODE_* values */
@@ -61643,6 +62494,20 @@ static int pagerFlushOnCommit(Pager *pPager, int bCommit){
 ** to the first error encountered (the journal finalization one) is
 ** returned.
 */
+static int pagerDeleteJournal(Pager *pPager, int syncDir){
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  sqlite3PbContext *ctx = PB_CONTEXT(pPager);
+  if( ctx ){
+    unsigned bit = 1u<<SQLITE_PB_ROLE_MAIN_JOURNAL;
+    if( !ctx->writer || (ctx->admittedRoles&bit) || !(ctx->closedRoles&bit) )
+      return sqlite3PbLatch(ctx,SQLITE_READONLY);
+    return sqlite3PbLatch(ctx,
+        sqlite3OsDelete(pPager->pVfs,pPager->zJournal,syncDir));
+  }
+#endif
+  return sqlite3OsDelete(pPager->pVfs,pPager->zJournal,syncDir);
+}
+
 static int pager_end_transaction(Pager *pPager, int hasSuper, int bCommit){
   int rc = SQLITE_OK;      /* Error code from journal finalization operation */
   int rc2 = SQLITE_OK;     /* Error code from db file unlock operation */
@@ -61666,6 +62531,7 @@ static int pager_end_transaction(Pager *pPager, int hasSuper, int bCommit){
     return SQLITE_OK;
   }
 
+  PB_READER_GUARD(pPager);
   releaseAllSavepoints(pPager);
   assert( isOpen(pPager->jfd) || pPager->pInJournal==0
       || (sqlite3OsDeviceCharacteristics(pPager->fd)&SQLITE_IOCAP_BATCH_ATOMIC)
@@ -61711,7 +62577,7 @@ static int pager_end_transaction(Pager *pPager, int hasSuper, int bCommit){
       );
       sqlite3OsClose(pPager->jfd);
       if( bDelete ){
-        rc = sqlite3OsDelete(pPager->pVfs, pPager->zJournal, pPager->extraSync);
+        rc = pagerDeleteJournal(pPager,pPager->extraSync);
       }
     }
   }
@@ -61904,6 +62770,7 @@ static int pager_playback_one_page(
   sqlite3_file *jfd;            /* The file descriptor for the journal file */
   int isSynced;                 /* True if journal page is synced */
 
+  PB_READER_GUARD(pPager);
   assert( (isMainJrnl&~1)==0 );      /* isMainJrnl is 0 or 1 */
   assert( (isSavepnt&~1)==0 );       /* isSavepnt is 0 or 1 */
   assert( isMainJrnl || pDone );     /* pDone always used on sub-journals */
@@ -62148,6 +63015,9 @@ static int pager_delsuper(Pager *pPager, const char *zSuper){
   char *zFree = 0;          /* Free this buffer */
   i64 nSuperPtr;            /* Amount of space allocated to zSuperPtr[] */
 
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( PB_CONTEXT(pPager) ) return sqlite3PbLatch(PB_CONTEXT(pPager),SQLITE_CANTOPEN);
+#endif
   /* Allocate space for both the pJournal and pSuper file descriptors.
   ** If successful, open the super-journal file for reading.
   */
@@ -62416,6 +63286,7 @@ static int pager_playback(Pager *pPager, int isHot){
   int nPlayback = 0;       /* Total number of pages restored from journal */
   u32 savedPageSize = pPager->pageSize;
 
+  PB_READER_GUARD(pPager);
   /* Figure out how many records are in the journal.  Abort early if
   ** the journal is empty.
   */
@@ -62438,6 +63309,10 @@ static int pager_playback(Pager *pPager, int isHot){
   ** custom VFS.  */
   zSuper = pPager->pTmpSpace;
   rc = readSuperJournal(pPager->jfd, zSuper, 1+(i64)pPager->pVfs->mxPathname);
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( PB_CONTEXT(pPager) && rc==SQLITE_OK && zSuper[0] )
+    rc = sqlite3PbLatch(PB_CONTEXT(pPager),SQLITE_CANTOPEN);
+#endif
   if( rc==SQLITE_OK && zSuper[0] ){
     rc = sqlite3OsAccess(pVfs, zSuper, SQLITE_ACCESS_EXISTS, &res);
   }
@@ -62948,9 +63823,11 @@ static int pagerOpenWalIfPresent(Pager *pPager){
 
   if( !pPager->tempFile ){
     int isWal;                    /* True if WAL file exists */
-    rc = sqlite3OsAccess(
-        pPager->pVfs, pPager->zWal, SQLITE_ACCESS_EXISTS, &isWal
-    );
+    rc = sqlite3PbPathExists(pPager->pVfs,pPager->zWal,&isWal,PB_CONTEXT(pPager));
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+    if( PB_READER(pPager) && (rc!=SQLITE_OK || !isWal) )
+      return sqlite3PbLatch(PB_CONTEXT(pPager),rc!=SQLITE_OK ? rc : SQLITE_CANTOPEN);
+#endif
     if( rc==SQLITE_OK ){
       if( isWal ){
         Pgno nPage;                   /* Size of the database file */
@@ -62958,6 +63835,10 @@ static int pagerOpenWalIfPresent(Pager *pPager){
         rc = pagerPagecount(pPager, &nPage);
         if( rc ) return rc;
         if( nPage==0 ){
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+          /* No private role owns this WAL yet; do not delete an unadmitted object. */
+          if( PB_CONTEXT(pPager) ) return sqlite3PbLatch(PB_CONTEXT(pPager),SQLITE_CANTOPEN);
+#endif
           rc = sqlite3OsDelete(pPager->pVfs, pPager->zWal, 0);
         }else{
           testcase( sqlite3PcachePagecount(pPager->pPCache)==0 );
@@ -63014,6 +63895,7 @@ static int pagerPlaybackSavepoint(Pager *pPager, PagerSavepoint *pSavepoint){
   int rc = SQLITE_OK;      /* Return code */
   Bitvec *pDone = 0;       /* Bitvec to ensure pages played back only once */
 
+  PB_READER_GUARD(pPager);
   assert( pPager->eState!=PAGER_ERROR );
   assert( pPager->eState>=PAGER_WRITER_LOCKED );
 
@@ -63293,6 +64175,9 @@ static int pagerOpentemp(
 ){
   int rc;               /* Return code */
 
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( PB_CONTEXT(pPager) ) return sqlite3PbLatch(PB_CONTEXT(pPager),SQLITE_READONLY);
+#endif
 #ifdef SQLITE_TEST
   sqlite3_opentemp_count++;  /* Used for testing and analysis only */
 #endif
@@ -63652,6 +64537,7 @@ SQLITE_PRIVATE void sqlite3PagerTruncateImage(Pager *pPager, Pgno nPage){
 */
 static int pagerSyncHotJournal(Pager *pPager){
   int rc = SQLITE_OK;
+  PB_READER_GUARD(pPager);
   if( !pPager->noSync ){
     rc = sqlite3OsSync(pPager->jfd, SQLITE_SYNC_NORMAL);
   }
@@ -63803,7 +64689,14 @@ SQLITE_PRIVATE int sqlite3PagerClose(Pager *pPager, sqlite3 *db){
   UNUSED_PARAMETER(db);
 #endif
   pager_reset(pPager);
-  if( MEMDB ){
+  if( PB_READER(pPager) ){
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+    if( isOpen(pPager->jfd) || (pPager->eState!=PAGER_ERROR
+        && pPager->eState>=PAGER_WRITER_LOCKED) || pPager->eLock>=RESERVED_LOCK )
+      sqlite3PbTerminal(PB_CONTEXT(pPager),SQLITE_IOERR_CLOSE);
+#endif
+    pager_unlock(pPager);
+  }else if( MEMDB ){
     pager_unlock(pPager);
   }else{
     /* If it is open, sync the journal file before calling UnlockAndRollback.
@@ -63833,6 +64726,7 @@ SQLITE_PRIVATE int sqlite3PagerClose(Pager *pPager, sqlite3 *db){
   assert( !pPager->aSavepoint && !pPager->pInJournal );
   assert( !isOpen(pPager->jfd) && !isOpen(pPager->sjfd) );
 
+  PB_SET_CONTEXT(pPager, 0);
   sqlite3_free(pPager);
   return SQLITE_OK;
 }
@@ -64124,12 +65018,14 @@ static int pager_write_pagelist(Pager *pPager, PgHdr *pList){
 */
 static int openSubJournal(Pager *pPager){
   int rc = SQLITE_OK;
+  PB_READER_GUARD(pPager);
   if( !isOpen(pPager->sjfd) ){
     const int flags =  SQLITE_OPEN_SUBJOURNAL | SQLITE_OPEN_READWRITE
       | SQLITE_OPEN_CREATE | SQLITE_OPEN_EXCLUSIVE
       | SQLITE_OPEN_DELETEONCLOSE;
     int nStmtSpill = sqlite3Config.nStmtSpill;
-    if( pPager->journalMode==PAGER_JOURNALMODE_MEMORY || pPager->subjInMemory ){
+    if( PB_CONTEXT(pPager) || pPager->journalMode==PAGER_JOURNALMODE_MEMORY
+     || pPager->subjInMemory ){
       nStmtSpill = -1;
     }
     rc = sqlite3JournalOpen(pPager->pVfs, 0, pPager->sjfd, flags, nStmtSpill);
@@ -64344,7 +65240,8 @@ SQLITE_PRIVATE int sqlite3PagerOpen(
   int nExtra,              /* Extra bytes append to each in-memory page */
   int flags,               /* flags controlling this file */
   int vfsFlags,            /* flags passed through to sqlite3_vfs.xOpen() */
-  void (*xReinit)(DbPage*) /* Function to reinitialize pages */
+  void (*xReinit)(DbPage*), /* Function to reinitialize pages */
+  sqlite3PbContext *pPbContext /* Stable owner, present before native open */
 ){
   u8 *pPtr;
   Pager *pPager = 0;       /* Pager object to allocate and return */
@@ -64493,6 +65390,7 @@ SQLITE_PRIVATE int sqlite3PagerOpen(
     return SQLITE_NOMEM_BKPT;
   }
   pPager = (Pager*)pPtr;                  pPtr += ROUND8(sizeof(*pPager));
+  PB_SET_CONTEXT(pPager, pPbContext);
   pPager->pPCache = (PCache*)pPtr;        pPtr += ROUND8(pcacheSize);
   pPager->fd = (sqlite3_file*)pPtr;       pPtr += ROUND8(pVfs->szOsFile);
   pPager->sjfd = (sqlite3_file*)pPtr;     pPtr += journalFileSize;
@@ -64550,10 +65448,19 @@ SQLITE_PRIVATE int sqlite3PagerOpen(
   */
   if( zFilename && zFilename[0] ){
     int fout = 0;                    /* VFS flags returned by xOpen() */
-    rc = sqlite3OsOpen(pVfs, pPager->zFilename, pPager->fd, vfsFlags, &fout);
+    rc = sqlite3PbNativeOpen(pVfs, pPager->zFilename, pPager->fd,
+                             vfsFlags, &fout, PB_CONTEXT(pPager));
     assert( !memDb );
     pPager->memVfs = memJM = (fout&SQLITE_OPEN_MEMORY)!=0;
     readOnly = (fout&SQLITE_OPEN_READONLY)!=0;
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+    if( PB_READER(pPager) && rc==SQLITE_OK ){
+      i64 size = 0;
+      rc = sqlite3OsFileSize(pPager->fd,&size);
+      if( rc==SQLITE_OK && (!readOnly || size<100) ) rc = SQLITE_CANTOPEN;
+      sqlite3PbLatch(PB_CONTEXT(pPager),rc);
+    }
+#endif
 
     /* If the file was successfully opened for read/write access,
     ** choose a default page size in case we have to create the
@@ -64637,6 +65544,7 @@ act_like_temp_file:
   if( rc!=SQLITE_OK ){
     sqlite3OsClose(pPager->fd);
     sqlite3PageFree(pPager->pTmpSpace);
+    PB_SET_CONTEXT(pPager, 0);
     sqlite3_free(pPager);
     return rc;
   }
@@ -64752,8 +65660,14 @@ static int hasHotJournal(Pager *pPager, int *pExists){
 
   *pExists = 0;
   if( !jrnlOpen ){
-    rc = sqlite3OsAccess(pVfs, pPager->zJournal, SQLITE_ACCESS_EXISTS, &exists);
+    rc = sqlite3PbPathExists(pVfs,pPager->zJournal,&exists,PB_CONTEXT(pPager));
   }
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( PB_READER(pPager) ){
+    if( rc!=SQLITE_OK ) return sqlite3PbLatch(PB_CONTEXT(pPager),rc);
+    if( exists ) return sqlite3PbLatch(PB_CONTEXT(pPager),SQLITE_READONLY);
+  }
+#endif
   if( rc==SQLITE_OK && exists ){
     int locked = 0;             /* True if some process holds a RESERVED lock */
 
@@ -64780,10 +65694,10 @@ static int hasHotJournal(Pager *pPager, int *pExists){
         ** not to delete the journal file if it is already open due to
         ** journal_mode=PERSIST.
         */
-        if( nPage==0 && !jrnlOpen ){
+        if( nPage==0 && !jrnlOpen && PB_CONTEXT(pPager)==0 ){
           sqlite3BeginBenignMalloc();
           if( pagerLockDb(pPager, RESERVED_LOCK)==SQLITE_OK ){
-            sqlite3OsDelete(pVfs, pPager->zJournal, 0);
+            pagerDeleteJournal(pPager,0);
             if( !pPager->exclusiveMode ) pagerUnlockDb(pPager, SHARED_LOCK);
           }
           sqlite3EndBenignMalloc();
@@ -64796,7 +65710,9 @@ static int hasHotJournal(Pager *pPager, int *pExists){
           */
           if( !jrnlOpen ){
             int f = SQLITE_OPEN_READONLY|SQLITE_OPEN_MAIN_JOURNAL;
-            rc = sqlite3OsOpen(pVfs, pPager->zJournal, pPager->jfd, f, &f);
+            if( PB_CONTEXT(pPager) ) f = SQLITE_OPEN_READWRITE|SQLITE_OPEN_MAIN_JOURNAL;
+            rc = sqlite3PbNativeOpen(pVfs,pPager->zJournal,pPager->jfd,f,&f,
+                                     PB_CONTEXT(pPager));
           }
           if( rc==SQLITE_OK ){
             u8 first = 0;
@@ -64931,13 +65847,13 @@ SQLITE_PRIVATE int sqlite3PagerSharedLock(Pager *pPager){
       if( !isOpen(pPager->jfd) && pPager->journalMode!=PAGER_JOURNALMODE_OFF ){
         sqlite3_vfs * const pVfs = pPager->pVfs;
         int bExists;              /* True if journal file exists */
-        rc = sqlite3OsAccess(
-            pVfs, pPager->zJournal, SQLITE_ACCESS_EXISTS, &bExists);
+        rc = sqlite3PbPathExists(pVfs,pPager->zJournal,&bExists,PB_CONTEXT(pPager));
         if( rc==SQLITE_OK && bExists ){
           int fout = 0;
           int f = SQLITE_OPEN_READWRITE|SQLITE_OPEN_MAIN_JOURNAL;
           assert( !pPager->tempFile );
-          rc = sqlite3OsOpen(pVfs, pPager->zJournal, pPager->jfd, f, &fout);
+          rc = sqlite3PbNativeOpen(pVfs,pPager->zJournal,pPager->jfd,f,&fout,
+                                   PB_CONTEXT(pPager));
           assert( rc!=SQLITE_OK || isOpen(pPager->jfd) );
           if( rc==SQLITE_OK && fout&SQLITE_OPEN_READONLY ){
             rc = SQLITE_CANTOPEN_BKPT;
@@ -65437,6 +66353,7 @@ static int pager_open_journal(Pager *pPager){
   int rc = SQLITE_OK;                        /* Return code */
   sqlite3_vfs * const pVfs = pPager->pVfs;   /* Local cache of vfs pointer */
 
+  PB_READER_GUARD(pPager);
   assert( pPager->eState==PAGER_WRITER_LOCKED );
   assert( assert_pager_state(pPager) );
   assert( pPager->pInJournal==0 );
@@ -65473,9 +66390,13 @@ static int pager_open_journal(Pager *pPager){
         ** it was originally opened. */
         rc = databaseIsUnmoved(pPager);
         if( rc==SQLITE_OK ){
-          rc = sqlite3JournalOpen (
-              pVfs, pPager->zJournal, pPager->jfd, flags, nSpill
-          );
+          if( PB_CONTEXT(pPager) ){
+            /* Admit the actual journal immediately; never spill an unowned buffer. */
+            rc = sqlite3PbNativeOpen(pVfs,pPager->zJournal,pPager->jfd,flags,0,
+                                     PB_CONTEXT(pPager));
+          }else{
+            rc = sqlite3JournalOpen(pVfs,pPager->zJournal,pPager->jfd,flags,nSpill);
+          }
         }
       }
       assert( rc!=SQLITE_OK || isOpen(pPager->jfd) );
@@ -65526,6 +66447,7 @@ static int pager_open_journal(Pager *pPager){
 */
 SQLITE_PRIVATE int sqlite3PagerBegin(Pager *pPager, int exFlag, int subjInMemory){
   int rc = SQLITE_OK;
+  PB_READER_GUARD(pPager);
 
   if( pPager->errCode ) return pPager->errCode;
   assert( pPager->eState>=PAGER_READER && pPager->eState<PAGER_ERROR );
@@ -65658,6 +66580,7 @@ static int pager_write(PgHdr *pPg){
   ** been started. The journal file may or may not be open at this point.
   ** It is never called in the ERROR state.
   */
+  PB_READER_GUARD(pPager);
   assert( pPager->eState==PAGER_WRITER_LOCKED
        || pPager->eState==PAGER_WRITER_CACHEMOD
        || pPager->eState==PAGER_WRITER_DBMOD
@@ -65838,6 +66761,7 @@ static SQLITE_NOINLINE int pagerWriteLargeSector(PgHdr *pPg){
 */
 SQLITE_PRIVATE int sqlite3PagerWrite(PgHdr *pPg){
   Pager *pPager = pPg->pPager;
+  PB_READER_GUARD(pPg->pPager);
   assert( (pPg->flags & PGHDR_MMAP)==0 );
   assert( pPager->eState>=PAGER_WRITER_LOCKED );
   assert( assert_pager_state(pPager) );
@@ -66092,6 +67016,7 @@ SQLITE_PRIVATE int sqlite3PagerCommitPhaseOne(
 
   /* If no database changes have been made, return early. */
   if( pPager->eState<PAGER_WRITER_CACHEMOD ) return SQLITE_OK;
+  PB_READER_GUARD(pPager);
 
   assert( MEMDB==0 || pPager->tempFile );
   assert( isOpen(pPager->fd) || pPager->tempFile );
@@ -66381,6 +67306,7 @@ SQLITE_PRIVATE int sqlite3PagerRollback(Pager *pPager){
   assert( assert_pager_state(pPager) );
   if( pPager->eState==PAGER_ERROR ) return pPager->errCode;
   if( pPager->eState<=PAGER_READER ) return SQLITE_OK;
+  PB_READER_GUARD(pPager);
 
   if( pagerUseWal(pPager) ){
     int rc2;
@@ -66966,6 +67892,12 @@ SQLITE_PRIVATE int sqlite3PagerLockingMode(Pager *pPager, int eMode){
 SQLITE_PRIVATE int sqlite3PagerSetJournalMode(Pager *pPager, int eMode){
   u8 eOld = pPager->journalMode;    /* Prior journalmode */
 
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( PB_READER(pPager) ){
+    sqlite3PbLatch(PB_CONTEXT(pPager),SQLITE_READONLY);
+    return eOld;
+  }
+#endif
   /* The eMode parameter is always valid */
   assert(      eMode==PAGER_JOURNALMODE_DELETE    /* 0 */
             || eMode==PAGER_JOURNALMODE_PERSIST   /* 1 */
@@ -67019,7 +67951,7 @@ SQLITE_PRIVATE int sqlite3PagerSetJournalMode(Pager *pPager, int eMode){
       */
       sqlite3OsClose(pPager->jfd);
       if( pPager->eLock>=RESERVED_LOCK ){
-        sqlite3OsDelete(pPager->pVfs, pPager->zJournal, 0);
+        pagerDeleteJournal(pPager,0);
       }else{
         int rc = SQLITE_OK;
         int state = pPager->eState;
@@ -67032,7 +67964,7 @@ SQLITE_PRIVATE int sqlite3PagerSetJournalMode(Pager *pPager, int eMode){
           rc = pagerLockDb(pPager, RESERVED_LOCK);
         }
         if( rc==SQLITE_OK ){
-          sqlite3OsDelete(pPager->pVfs, pPager->zJournal, 0);
+          pagerDeleteJournal(pPager,0);
         }
         if( rc==SQLITE_OK && state==PAGER_READER ){
           pagerUnlockDb(pPager, SHARED_LOCK);
@@ -67120,6 +68052,7 @@ SQLITE_PRIVATE int sqlite3PagerCheckpoint(
   int *pnCkpt                     /* OUT: Final number of checkpointed frames */
 ){
   int rc = SQLITE_OK;
+  PB_READER_GUARD(pPager);
   if( pPager->pWal==0 && pPager->journalMode==PAGER_JOURNALMODE_WAL ){
     /* This only happens when a database file is zero bytes in size opened and
     ** then "PRAGMA journal_mode=WAL" is run and then sqlite3_wal_checkpoint()
@@ -67204,7 +68137,7 @@ static int pagerOpenWal(Pager *pPager){
   if( rc==SQLITE_OK ){
     rc = sqlite3WalOpen(pPager->pVfs,
         pPager->fd, pPager->zWal, pPager->exclusiveMode,
-        pPager->journalSizeLimit, &pPager->pWal
+        pPager->journalSizeLimit, &pPager->pWal, PB_CONTEXT(pPager)
     );
 #ifdef SQLITE_ENABLE_SETLK_TIMEOUT
     if( rc==SQLITE_OK ){
@@ -67275,6 +68208,7 @@ SQLITE_PRIVATE int sqlite3PagerOpenWal(
 SQLITE_PRIVATE int sqlite3PagerCloseWal(Pager *pPager, sqlite3 *db){
   int rc = SQLITE_OK;
 
+  PB_READER_GUARD(pPager);
   assert( pPager->journalMode==PAGER_JOURNALMODE_WAL );
 
   /* If the log file is not already open, but does exist in the file-system,
@@ -67951,6 +68885,9 @@ struct WalCkptInfo {
 **   by walHandleException() if a SEH exception is thrown.
 */
 struct Wal {
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  sqlite3PbContext *pPbContext; /* Connection-owned; ordinary paths leave NULL. */
+#endif
   sqlite3_vfs *pVfs;         /* The VFS used to create pDbFd */
   sqlite3_file *pDbFd;       /* File handle for the database file */
   sqlite3_file *pWalFd;      /* File handle for WAL file */
@@ -68250,6 +69187,7 @@ static int walIndexPage(
   volatile u32 **ppPage    /* Write the page pointer here */
 ){
   SEH_INJECT_FAULT;
+  if( PB_READER(pWal) ) pWal->readOnly |= WAL_RDONLY|WAL_SHM_RDONLY;
   if( pWal->nWiData<=iPage || (*ppPage = pWal->apWiData[iPage])==0 ){
     return walIndexPageRealloc(pWal, iPage, ppPage);
   }
@@ -68385,6 +69323,10 @@ static SQLITE_NO_TSAN void walIndexWriteHdr(Wal *pWal){
   volatile WalIndexHdr *aHdr = walIndexHdr(pWal);
   const int nCksum = offsetof(WalIndexHdr, aCksum);
 
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( PB_READER(pWal) && pWal->exclusiveMode!=WAL_HEAPMEMORY_MODE )
+    sqlite3PbTerminal(PB_CONTEXT(pWal),SQLITE_READONLY_RECOVERY);
+#endif
   assert( pWal->writeLock );
   pWal->hdr.isInit = 1;
   pWal->hdr.iVersion = WALINDEX_MAX_VERSION;
@@ -68829,6 +69771,10 @@ static int walIndexRecover(Wal *pWal){
   u32 aFrameCksum[2] = {0, 0};
   int iLock;                      /* Lock offset to lock for checkpoint */
 
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( PB_READER(pWal) && pWal->exclusiveMode!=WAL_HEAPMEMORY_MODE )
+    return sqlite3PbLatch(PB_CONTEXT(pWal),SQLITE_READONLY_RECOVERY);
+#endif
   /* Obtain an exclusive lock on all byte in the locking range not already
   ** locked by the caller. The caller is guaranteed to have locked the
   ** WAL_WRITE_LOCK byte, and may have also locked the WAL_CKPT_LOCK byte.
@@ -69053,6 +69999,7 @@ recovery_error:
 ** Close an open wal-index.
 */
 static void walIndexClose(Wal *pWal, int isDelete){
+  if( PB_CONTEXT(pWal) ) isDelete = 0;
   if( pWal->exclusiveMode==WAL_HEAPMEMORY_MODE || pWal->bShmUnreliable ){
     int i;
     for(i=0; i<pWal->nWiData; i++){
@@ -69060,8 +70007,13 @@ static void walIndexClose(Wal *pWal, int isDelete){
       pWal->apWiData[i] = 0;
     }
   }
-  if( pWal->exclusiveMode!=WAL_HEAPMEMORY_MODE ){
-    sqlite3OsShmUnmap(pWal->pDbFd, isDelete);
+  if( PB_CONTEXT(pWal) || pWal->exclusiveMode!=WAL_HEAPMEMORY_MODE ){
+    int rc = sqlite3OsShmUnmap(pWal->pDbFd, isDelete);
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+    if( PB_CONTEXT(pWal) && rc!=SQLITE_OK ) sqlite3PbTerminal(PB_CONTEXT(pWal),rc);
+#else
+    UNUSED_PARAMETER(rc);
+#endif
   }
 }
 
@@ -69086,7 +70038,8 @@ SQLITE_PRIVATE int sqlite3WalOpen(
   const char *zWalName,           /* Name of the WAL file */
   int bNoShm,                     /* True to run in heap-memory mode */
   i64 mxWalSize,                  /* Truncate WAL to this size on reset */
-  Wal **ppWal                     /* OUT: Allocated Wal handle */
+  Wal **ppWal,                    /* OUT: Allocated Wal handle */
+  sqlite3PbContext *pPbContext    /* Same owner as the main file */
 ){
   int rc;                         /* Return Code */
   Wal *pRet;                      /* Object to allocate and return */
@@ -69147,6 +70100,7 @@ SQLITE_PRIVATE int sqlite3WalOpen(
     return SQLITE_NOMEM_BKPT;
   }
 
+  PB_SET_CONTEXT(pRet, pPbContext);
   pRet->pVfs = pVfs;
   pRet->pWalFd = (sqlite3_file *)&pRet[1];
   pRet->pDbFd = pDbFd;
@@ -69159,14 +70113,26 @@ SQLITE_PRIVATE int sqlite3WalOpen(
 
   /* Open file handle on the write-ahead log file. */
   flags = (SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE|SQLITE_OPEN_WAL);
-  rc = sqlite3OsOpen(pVfs, zWalName, pRet->pWalFd, flags, &flags);
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( pPbContext && !pPbContext->writer ) flags = SQLITE_OPEN_READONLY|SQLITE_OPEN_WAL;
+#endif
+  rc = sqlite3PbNativeOpen(pVfs, zWalName, pRet->pWalFd,
+                           flags, &flags, PB_CONTEXT(pRet));
   if( rc==SQLITE_OK && flags&SQLITE_OPEN_READONLY ){
     pRet->readOnly = WAL_RDONLY;
   }
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( PB_READER(pRet) ){
+    pRet->readOnly |= WAL_RDONLY|WAL_SHM_RDONLY;
+    if( rc==SQLITE_OK && ((flags&SQLITE_OPEN_READONLY)==0 || bNoShm) )
+      rc = sqlite3PbLatch(PB_CONTEXT(pRet),SQLITE_CANTOPEN);
+  }
+#endif
 
   if( rc!=SQLITE_OK ){
     walIndexClose(pRet, 0);
     sqlite3OsClose(pRet->pWalFd);
+    PB_SET_CONTEXT(pRet, 0);
     sqlite3_free(pRet);
   }else{
     int iDC = sqlite3OsDeviceCharacteristics(pDbFd);
@@ -69951,6 +70917,7 @@ SQLITE_PRIVATE int sqlite3WalClose(
   if( pWal ){
     int isDelete = 0;             /* True to unlink wal and wal-index files */
 
+    if( PB_CONTEXT(pWal) ) zBuf = 0;
     assert( walAssertLockmask(pWal) );
 
     /* If an EXCLUSIVE lock can be obtained on the database file (using the
@@ -70001,6 +70968,7 @@ SQLITE_PRIVATE int sqlite3WalClose(
     }
     WALTRACE(("WAL%p: closed\n", pWal));
     sqlite3_free((void *)pWal->apWiData);
+    PB_SET_CONTEXT(pWal, 0);
     sqlite3_free(pWal);
   }
   return rc;
@@ -70846,6 +71814,10 @@ static int walBeginReadTransaction(Wal *pWal, int *pChanged){
 
   do{
     rc = walTryBeginRead(pWal, pChanged, 0, &cnt);
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+    if( PB_READER(pWal) && rc==WAL_RETRY )
+      rc = sqlite3PbLatch(PB_CONTEXT(pWal),SQLITE_BUSY_SNAPSHOT);
+#endif
   }while( rc==WAL_RETRY );
   testcase( (rc&0xff)==SQLITE_BUSY );
   testcase( (rc&0xff)==SQLITE_IOERR );
@@ -71101,11 +72073,15 @@ SQLITE_PRIVATE int sqlite3WalReadFrame(
   i64 iOffset;
   sz = pWal->hdr.szPage;
   sz = (sz&0xfe00) + ((sz&0x0001)<<16);
+  if( nOut>sz ){
+    memset(pOut+sz, 0, nOut-sz);
+    nOut = sz;
+  }
   testcase( sz<=32768 );
   testcase( sz>=65536 );
   iOffset = walFrameOffset(iRead, sz) + WAL_FRAME_HDRSIZE;
   /* testcase( IS_BIG_INT(iOffset) ); // requires a 4GiB WAL */
-  return sqlite3OsRead(pWal->pWalFd, pOut, (nOut>sz ? sz : nOut), iOffset);
+  return sqlite3OsRead(pWal->pWalFd, pOut, nOut, iOffset);
 }
 
 /*
@@ -71135,6 +72111,7 @@ SQLITE_PRIVATE Pgno sqlite3WalDbsize(Wal *pWal){
 SQLITE_PRIVATE int sqlite3WalBeginWriteTransaction(Wal *pWal){
   int rc;
 
+  PB_READER_GUARD(pWal);
 #ifdef SQLITE_ENABLE_SETLK_TIMEOUT
   /* If the write-lock is already held, then it was obtained before the
   ** read-transaction was even opened, making this call a no-op.
@@ -71490,6 +72467,7 @@ static int walFrames(
   u32 iFirst = 0;                 /* First frame that may be overwritten */
   WalIndexHdr *pLive;             /* Pointer to shared header */
 
+  PB_READER_GUARD(pWal);
   assert( pList );
   assert( pWal->writeLock );
 
@@ -71717,6 +72695,7 @@ SQLITE_PRIVATE int sqlite3WalFrames(
   int sync_flags                  /* Flags to pass to OsSync() (or 0) */
 ){
   int rc;
+  PB_READER_GUARD(pWal);
   SEH_TRY {
     rc = walFrames(pWal, szPage, pList, nTruncate, isCommit, sync_flags);
   }
@@ -71751,6 +72730,7 @@ SQLITE_PRIVATE int sqlite3WalCheckpoint(
   int eMode2 = eMode;             /* Mode to pass to walCheckpoint() */
   int (*xBusy2)(void*) = xBusy;   /* Busy handler for eMode2 */
 
+  PB_READER_GUARD(pWal);
   assert( pWal->ckptLock==0 );
   assert( pWal->writeLock==0 );
 
@@ -75695,6 +76675,8 @@ SQLITE_PRIVATE int sqlite3BtreeOpen(
 #endif
 
   assert( db!=0 );
+  if( PB_CONTEXT(db)!=0 && ((isTempDb && !isMemdb) || (!isTempDb && isMemdb)
+      || (vfsFlags & SQLITE_OPEN_SHAREDCACHE)!=0) ) return SQLITE_MISUSE;
   assert( pVfs!=0 );
   assert( sqlite3_mutex_held(db->mutex) );
   assert( (flags&0xff)==flags );   /* flags fit in 8 bits */
@@ -75816,10 +76798,17 @@ SQLITE_PRIVATE int sqlite3BtreeOpen(
       goto btree_open_out;
     }
     rc = sqlite3PagerOpen(pVfs, &pBt->pPager, zFilename,
-                          sizeof(MemPage), flags, vfsFlags, pageReinit);
+                          sizeof(MemPage), flags, vfsFlags, pageReinit,
+                          isTempDb ? 0 : PB_CONTEXT(db));
     if( rc==SQLITE_OK ){
       sqlite3PagerSetMmapLimit(pBt->pPager, db->szMmap);
       rc = sqlite3PagerReadFileheader(pBt->pPager,sizeof(zDbHeader),zDbHeader);
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+      if( PB_READER(db) && !isTempDb && rc==SQLITE_OK
+       && (memcmp(zDbHeader,zMagicHeader,16)!=0
+           || zDbHeader[18]!=2 || zDbHeader[19]!=2) )
+        rc = sqlite3PbLatch(PB_CONTEXT(db),SQLITE_NOTADB);
+#endif
     }
     if( rc!=SQLITE_OK ){
       goto btree_open_out;
@@ -84871,6 +85860,14 @@ SQLITE_API sqlite3_backup *sqlite3_backup_init(
   }
 #endif
 
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( PB_CONTEXT(pSrcDb) || PB_CONTEXT(pDestDb) ){
+    if( PB_CONTEXT(pSrcDb) ) sqlite3PbLatch(PB_CONTEXT(pSrcDb),SQLITE_MISUSE);
+    if( PB_CONTEXT(pDestDb) ) sqlite3PbLatch(PB_CONTEXT(pDestDb),SQLITE_MISUSE);
+    sqlite3Error(pDestDb,SQLITE_MISUSE);
+    return 0;
+  }
+#endif
   /* Lock the source database handle. The destination database
   ** handle is not locked in this routine, but it is locked in
   ** sqlite3_backup_step(). The user is required to ensure that no
@@ -90789,6 +91786,9 @@ static int vdbeCommit(sqlite3 *db, Vdbe *p){
     int retryCount = 0;
     int nMainFile;
 
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+    if( PB_CONTEXT(db) ) return sqlite3PbLatch(PB_CONTEXT(db),SQLITE_CANTOPEN);
+#endif
     /* Select a super-journal file name */
     nMainFile = sqlite3Strlen30(zMainFile);
     zSuper = sqlite3MPrintf(db, "%.4c%s%.16c", 0,zMainFile,0);
@@ -94477,6 +95477,16 @@ SQLITE_API int sqlite3_step(sqlite3_stmt *pStmt){
     return SQLITE_MISUSE_BKPT;
   }
   db = v->db;
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( PB_CONTEXT(db) && PB_CONTEXT(db)->inCallback )
+    return sqlite3PbLatch(PB_CONTEXT(db),SQLITE_MISUSE);
+  if( PB_CONTEXT(db) && !PB_CONTEXT(db)->finishing ){
+    if( PB_CONTEXT(db)->firstError!=SQLITE_OK ) return PB_CONTEXT(db)->firstError;
+    if( PB_READER(db) && db->autoCommit && v->bIsReader
+     && PB_CONTEXT(db)->readerBegin!=(sqlite3_stmt*)v )
+      return sqlite3PbLatch(PB_CONTEXT(db),SQLITE_MISUSE);
+  }
+#endif
   sqlite3_mutex_enter(db->mutex);
   while( (rc = sqlite3Step(v))==SQLITE_SCHEMA
          && cnt++ < SQLITE_MAX_SCHEMA_RETRY ){
@@ -94512,6 +95522,16 @@ SQLITE_API int sqlite3_step(sqlite3_stmt *pStmt){
     }
     assert( v->expired==0 );
   }
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( PB_CONTEXT(db) && !PB_CONTEXT(db)->finishing ){
+    if( rc!=SQLITE_OK && rc!=SQLITE_ROW && rc!=SQLITE_DONE )
+      sqlite3PbLatch(PB_CONTEXT(db),rc);
+    if( PB_CONTEXT(db)->firstError!=SQLITE_OK ){
+      v->rc = rc = PB_CONTEXT(db)->firstError;
+      sqlite3Error(db,rc);
+    }
+  }
+#endif
   sqlite3_mutex_leave(db->mutex);
   return rc;
 }
@@ -105563,7 +106583,7 @@ case OP_Init: {          /* jump0 */
   if( zTrace ){
     int j;
     for(j=0; j<db->nDb; j++){
-      if( DbMaskTest(p->btreeMask, j)==0 ) continue;
+      if( PB_CONTEXT(db) || DbMaskTest(p->btreeMask, j)==0 ) continue;
       sqlite3_file_control(db, db->aDb[j].zDbSName, SQLITE_FCNTL_TRACE, zTrace);
     }
   }
@@ -106006,6 +107026,9 @@ SQLITE_API int sqlite3_blob_open(
   if( !sqlite3SafetyCheckOk(db) || zTable==0 || zColumn==0 ){
     return SQLITE_MISUSE_BKPT;
   }
+#endif
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( PB_CONTEXT(db) ) return sqlite3PbLatch(PB_CONTEXT(db),SQLITE_MISUSE);
 #endif
   wrFlag = !!wrFlag;                /* wrFlag = (wrFlag ? 1 : 0); */
 
@@ -107727,6 +108750,9 @@ static int vdbeSorterOpenTempFile(
   sqlite3_file **ppFd
 ){
   int rc;
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( PB_CONTEXT(db) ) return sqlite3PbLatch(PB_CONTEXT(db),SQLITE_READONLY);
+#endif
   if( sqlite3FaultSim(202) ) return SQLITE_IOERR_ACCESS;
   rc = sqlite3OsOpenMalloc(db->pVfs, 0, ppFd,
       SQLITE_OPEN_TEMP_JOURNAL |
@@ -126214,6 +127240,9 @@ SQLITE_API int sqlite3_set_authorizer(
 #ifdef SQLITE_ENABLE_API_ARMOR
   if( !sqlite3SafetyCheckOk(db) ) return SQLITE_MISUSE_BKPT;
 #endif
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( PB_CONTEXT(db) ) return sqlite3PbLatch(PB_CONTEXT(db),SQLITE_MISUSE);
+#endif
   sqlite3_mutex_enter(db->mutex);
   db->xAuth = (sqlite3_xauth)xAuth;
   db->pAuthArg = pArg;
@@ -143778,6 +144807,9 @@ SQLITE_API int sqlite3_load_extension(
   char **pzErrMsg       /* Put error message here if not 0 */
 ){
   int rc;
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( PB_CONTEXT(db) ) return sqlite3PbLatch(PB_CONTEXT(db),SQLITE_MISUSE);
+#endif
   sqlite3_mutex_enter(db->mutex);
   rc = sqlite3LoadExtension(db, zFile, zProc, pzErrMsg);
   rc = sqlite3ApiExit(db, rc);
@@ -143805,6 +144837,9 @@ SQLITE_PRIVATE void sqlite3CloseExtensions(sqlite3 *db){
 SQLITE_API int sqlite3_enable_load_extension(sqlite3 *db, int onoff){
 #ifdef SQLITE_ENABLE_API_ARMOR
   if( !sqlite3SafetyCheckOk(db) ) return SQLITE_MISUSE_BKPT;
+#endif
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( PB_CONTEXT(db) ) return sqlite3PbLatch(PB_CONTEXT(db),SQLITE_MISUSE);
 #endif
   sqlite3_mutex_enter(db->mutex);
   if( onoff ){
@@ -145150,7 +146185,9 @@ SQLITE_PRIVATE void sqlite3Pragma(
   aFcntl[2] = zRight;
   aFcntl[3] = 0;
   db->busyHandler.nBusy = 0;
-  rc = sqlite3_file_control(db, zDb, SQLITE_FCNTL_PRAGMA, (void*)aFcntl);
+  /* Private statements use built-in pragmas only, with no VFS override. */
+  rc = PB_CONTEXT(db) ? SQLITE_NOTFOUND
+                     : sqlite3_file_control(db,zDb,SQLITE_FCNTL_PRAGMA,(void*)aFcntl);
   if( rc==SQLITE_OK ){
     sqlite3VdbeSetNumCols(v, 1);
     sqlite3VdbeSetColName(v, 0, COLNAME_NAME, aFcntl[0], SQLITE_TRANSIENT);
@@ -148618,6 +149655,12 @@ static int sqlite3LockAndPrepare(
   if( !sqlite3SafetyCheckOk(db)||zSql==0 ){
     return SQLITE_MISUSE_BKPT;
   }
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( PB_CONTEXT(db) && PB_CONTEXT(db)->inCallback )
+    return sqlite3PbLatch(PB_CONTEXT(db),SQLITE_MISUSE);
+  if( PB_CONTEXT(db) && !PB_CONTEXT(db)->finishing
+   && PB_CONTEXT(db)->firstError!=SQLITE_OK ) return PB_CONTEXT(db)->firstError;
+#endif
   sqlite3_mutex_enter(db->mutex);
   sqlite3BtreeEnterAll(db);
   do{
@@ -148637,6 +149680,9 @@ static int sqlite3LockAndPrepare(
   db->busyHandler.nBusy = 0;
   sqlite3_mutex_leave(db->mutex);
   assert( rc==SQLITE_OK || (*ppStmt)==0 );
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( PB_CONTEXT(db) && rc!=SQLITE_OK ) sqlite3PbLatch(PB_CONTEXT(db),rc);
+#endif
   return rc;
 }
 
@@ -188152,6 +189198,9 @@ SQLITE_API int sqlite3_db_config(sqlite3 *db, int op, ...){
 #ifdef SQLITE_ENABLE_API_ARMOR
   if( !sqlite3SafetyCheckOk(db) ) return SQLITE_MISUSE_BKPT;
 #endif
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( PB_CONTEXT(db) ) return sqlite3PbLatch(PB_CONTEXT(db),SQLITE_MISUSE);
+#endif
   sqlite3_mutex_enter(db->mutex);
   va_start(ap, op);
   switch( op ){
@@ -188458,6 +189507,10 @@ static int sqlite3Close(sqlite3 *db, int forceZombie){
   if( !sqlite3SafetyCheckSickOrOk(db) ){
     return SQLITE_MISUSE_BKPT;
   }
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( PB_CONTEXT(db) && (forceZombie || !PB_CONTEXT(db)->finishing
+                        || PB_CONTEXT(db)->inCallback) ) return SQLITE_MISUSE;
+#endif
   sqlite3_mutex_enter(db->mutex);
   if( db->mTrace & SQLITE_TRACE_CLOSE ){
     db->trace.xV2(SQLITE_TRACE_CLOSE, db->pTraceArg, db, 0);
@@ -188668,6 +189721,10 @@ SQLITE_PRIVATE void sqlite3LeaveMutexAndCloseZombie(sqlite3 *db){
   if( db->lookaside.bMalloced ){
     sqlite3_free(db->lookaside.pStart);
   }
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( PB_CONTEXT(db) ) PB_CONTEXT(db)->db = 0;
+#endif
+  PB_SET_CONTEXT(db, 0);
   sqlite3_free(db);
 }
 
@@ -189699,6 +190756,9 @@ SQLITE_API int sqlite3_wal_autocheckpoint(sqlite3 *db, int nFrame){
 #ifdef SQLITE_ENABLE_API_ARMOR
   if( !sqlite3SafetyCheckOk(db) ) return SQLITE_MISUSE_BKPT;
 #endif
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( PB_CONTEXT(db) ) return sqlite3PbLatch(PB_CONTEXT(db),SQLITE_MISUSE);
+#endif
   if( nFrame>0 ){
     sqlite3_wal_hook(db, sqlite3WalDefaultHook, SQLITE_INT_TO_PTR(nFrame));
   }else{
@@ -189722,6 +190782,12 @@ SQLITE_API void *sqlite3_wal_hook(
 #ifdef SQLITE_ENABLE_API_ARMOR
   if( !sqlite3SafetyCheckOk(db) ){
     (void)SQLITE_MISUSE_BKPT;
+    return 0;
+  }
+#endif
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( PB_CONTEXT(db) ){
+    sqlite3PbLatch(PB_CONTEXT(db),SQLITE_MISUSE);
     return 0;
   }
 #endif
@@ -190523,7 +191589,8 @@ static int openDatabase(
   const char *zFilename, /* Database filename UTF-8 encoded */
   sqlite3 **ppDb,        /* OUT: Returned database handle */
   unsigned int flags,    /* Operational flags */
-  const char *zVfs       /* Name of the VFS to use */
+  const char *zVfs,      /* Name of the VFS to use */
+  sqlite3PbContext *pPbContext
 ){
   sqlite3 *db;                    /* Store allocated handle here */
   int rc;                         /* Return code */
@@ -190583,6 +191650,10 @@ static int openDatabase(
   /* Allocate the sqlite data structure */
   db = sqlite3MallocZero( sizeof(sqlite3) );
   if( db==0 ) goto opendb_out;
+  PB_SET_CONTEXT(db, pPbContext);
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( pPbContext ) pPbContext->db = db;
+#endif
   if( isThreadsafe
 #if defined(SQLITE_THREAD_MISUSE_WARNINGS)
    || sqlite3GlobalConfig.bCoreMutex
@@ -190590,6 +191661,10 @@ static int openDatabase(
   ){
     db->mutex = sqlite3MutexAlloc(SQLITE_MUTEX_RECURSIVE);
     if( db->mutex==0 ){
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+      if( PB_CONTEXT(db) ) PB_CONTEXT(db)->db = 0;
+#endif
+      PB_SET_CONTEXT(db, 0);
       sqlite3_free(db);
       db = 0;
       goto opendb_out;
@@ -190603,6 +191678,13 @@ static int openDatabase(
   db->nDb = 2;
   db->eOpenState = SQLITE_STATE_BUSY;
   db->aDb = db->aDbStatic;
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( pPbContext ){
+    db->temp_store = 2;
+    db->xAuth = sqlite3PbAuthorize;
+    db->pAuthArg = pPbContext;
+  }
+#endif
   db->lookaside.bDisable = 1;
   db->lookaside.sz = 0;
   db->nFpDigit = 17;
@@ -190770,6 +191852,14 @@ static int openDatabase(
   }
 #endif
 
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( pPbContext ){
+    db->flags |= SQLITE_NoCkptOnClose;
+    db->flags &= ~(SQLITE_LoadExtension|SQLITE_LoadExtFunc);
+    db->temp_store = 2;
+    db->szMmap = 0;
+  }
+#endif
   /* Open the backend database driver */
   rc = sqlite3BtreeOpen(db->pVfs, zOpen, db, &db->aDb[0].pBt, 0,
                         flags | SQLITE_OPEN_MAIN_DB);
@@ -190811,14 +191901,15 @@ static int openDatabase(
 
 
   /* Load compiled-in extensions */
-  for(i=0; rc==SQLITE_OK && i<ArraySize(sqlite3BuiltinExtensions); i++){
+  for(i=0; PB_CONTEXT(db)==0 && rc==SQLITE_OK
+           && i<ArraySize(sqlite3BuiltinExtensions); i++){
     rc = sqlite3BuiltinExtensions[i](db);
   }
 
   /* Load automatic extensions - extensions that have been registered
   ** using the sqlite3_automatic_extension() API.
   */
-  if( rc==SQLITE_OK ){
+  if( rc==SQLITE_OK && PB_CONTEXT(db)==0 ){
     sqlite3AutoLoadExtensions(db);
     rc = sqlite3_errcode(db);
     if( rc!=SQLITE_OK ){
@@ -190849,7 +191940,8 @@ static int openDatabase(
   setupLookaside(db, 0, sqlite3GlobalConfig.szLookaside,
                         sqlite3GlobalConfig.nLookaside);
 
-  sqlite3_wal_autocheckpoint(db, SQLITE_DEFAULT_WAL_AUTOCHECKPOINT);
+  if( PB_CONTEXT(db)==0 )
+    sqlite3_wal_autocheckpoint(db, SQLITE_DEFAULT_WAL_AUTOCHECKPOINT);
 
 opendb_out:
   if( db ){
@@ -190859,7 +191951,7 @@ opendb_out:
   }
   rc = sqlite3_errcode(db);
   assert( db!=0 || (rc&0xff)==SQLITE_NOMEM );
-  if( (rc&0xff)==SQLITE_NOMEM ){
+  if( (rc&0xff)==SQLITE_NOMEM && (db==0 || PB_CONTEXT(db)==0) ){
     sqlite3_close(db);
     db = 0;
   }else if( rc!=SQLITE_OK ){
@@ -190886,7 +191978,7 @@ SQLITE_API int sqlite3_open(
   sqlite3 **ppDb
 ){
   return openDatabase(zFilename, ppDb,
-                      SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, 0);
+                      SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, 0, 0);
 }
 SQLITE_API int sqlite3_open_v2(
   const char *filename,   /* Database filename (UTF-8) */
@@ -190894,7 +191986,7 @@ SQLITE_API int sqlite3_open_v2(
   int flags,              /* Flags */
   const char *zVfs        /* Name of VFS module to use */
 ){
-  return openDatabase(filename, ppDb, (unsigned int)flags, zVfs);
+  return openDatabase(filename, ppDb, (unsigned int)flags, zVfs, 0);
 }
 
 #ifndef SQLITE_OMIT_UTF16
@@ -190923,7 +192015,7 @@ SQLITE_API int sqlite3_open16(
   zFilename8 = sqlite3ValueText(pVal, SQLITE_UTF8);
   if( zFilename8 ){
     rc = openDatabase(zFilename8, ppDb,
-                      SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, 0);
+                      SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, 0, 0);
     assert( *ppDb || rc==SQLITE_NOMEM );
     if( rc==SQLITE_OK && !DbHasProperty(*ppDb, 0, DB_SchemaLoaded) ){
       SCHEMA_ENC(*ppDb) = ENC(*ppDb) = SQLITE_UTF16NATIVE;
@@ -191354,6 +192446,9 @@ SQLITE_API int sqlite3_file_control(sqlite3 *db, const char *zDbName, int op, vo
 
 #ifdef SQLITE_ENABLE_API_ARMOR
   if( !sqlite3SafetyCheckOk(db) ) return SQLITE_MISUSE_BKPT;
+#endif
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+  if( PB_CONTEXT(db) ) return sqlite3PbLatch(PB_CONTEXT(db),SQLITE_MISUSE);
 #endif
   sqlite3_mutex_enter(db->mutex);
   pBtree = sqlite3DbNameToBtree(db, zDbName);
@@ -269374,3 +270469,783 @@ SQLITE_API int sqlite3_stmt_init(
 SQLITE_API const char *sqlite3_sourceid(void){ return SQLITE_SOURCE_ID; }
 #endif /* SQLITE_AMALGAMATION */
 /************************** End of sqlite3.c ******************************/
+
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+/* Enforce the resulting configuration, not only the build-script inputs. */
+#if SQLITE_THREADSAFE!=1 || !defined(SQLITE_ENABLE_API_ARMOR) \
+ || (SQLITE_TEMP_STORE!=1 && SQLITE_TEMP_STORE!=2)
+# error "private SQLite ABI requires threadsafety, API armor and compatible temp storage"
+#endif
+#if defined(SQLITE_OMIT_WAL) || defined(SQLITE_OMIT_AUTHORIZATION) \
+ || defined(SQLITE_OMIT_DISKIO) || defined(SQLITE_MUTEX_NOOP) \
+ || defined(SQLITE_NO_SYNC) || defined(SQLITE_ENABLE_SETLK_TIMEOUT) \
+ || defined(SQLITE_SHM_DIRECTORY) || defined(SQLITE_ENABLE_SQLLOG) \
+ || defined(SQLITE_EXTRA_INIT) || defined(SQLITE_EXTRA_SHUTDOWN) \
+ || defined(SQLITE_ENABLE_BATCH_ATOMIC_WRITE) || defined(SQLITE_HAS_CODEC)
+# error "private SQLite ABI rejects alternate locking, mutation and callback configuration"
+#endif
+#if SQLITE_OS_OTHER || (!SQLITE_OS_UNIX && !SQLITE_OS_WIN) \
+ || SQLITE_DEFAULT_LOCKING_MODE || SQLITE_PREFER_PROXY_LOCKING
+# error "private SQLite ABI requires the supported native locking implementation"
+#endif
+#if SQLITE_OS_UNIX && (!defined(__APPLE__) || OS_VXWORKS)
+# error "private SQLite ABI requires the macOS POSIX native implementation"
+#endif
+#if SQLITE_OS_WIN && (!defined(SQLITE_WIN32_HAS_WIDE) || SQLITE_OS_WINCE \
+ || SQLITE_OS_WINRT)
+# error "private SQLite ABI requires the Windows wide native implementation"
+#endif
+/* Keep layout assumptions explicit without changing sqlite3_file's prefix. */
+typedef char sqlite3PbUnsignedWidth[(sizeof(unsigned int)==4) ? 1 : -1];
+typedef char sqlite3PbHandleWidth[(sizeof(void*)<=sizeof(sqlite3_uint64)) ? 1 : -1];
+
+SQLITE_API const sqlite3_pb_abi_v1 *sqlite3_pb_reader_abi_v1(void){
+  static const sqlite3_pb_abi_v1 abi = {
+    sizeof(sqlite3_pb_abi_v1), SQLITE_PB_ABI_VERSION,
+    sizeof(sqlite3_pb_options_v1), sizeof(sqlite3_pb_native_v1),
+    sizeof(sqlite3_pb_finish_v1), sizeof(void*)*8,
+    SQLITE_PB_CAP_NATIVE_OWNERSHIP | SQLITE_PB_CAP_EARLY_CONTEXT
+      | SQLITE_PB_CAP_EXPLICIT_FINISH | SQLITE_PB_CAP_NO_RETRY_BINDING
+      | SQLITE_PB_CAP_READONLY_SHM | SQLITE_PB_CAP_NO_PERSISTENT_MUTATION
+      | SQLITE_PB_CAP_WRITER_BARRIER | SQLITE_PB_CAP_APPEND_PROTOCOL
+  };
+  return &abi;
+}
+
+/* Context lives independently of SQLite allocation/failed-open cleanup. */
+static int sqlite3PbLatch(sqlite3PbContext *p, int rc){
+  if( rc!=SQLITE_OK && p->firstError==SQLITE_OK ){
+    p->firstError = rc>0 ? rc : SQLITE_MISUSE;
+  }
+  return p->firstError;
+}
+
+#if SQLITE_OS_WIN
+# include <process.h>
+#endif
+static void sqlite3PbTerminal(sqlite3PbContext *p, int rc){
+  sqlite3PbLatch(p, rc);
+  p->options.xTerminal(p->options.context, p->firstError);
+  /* Returning from the terminal callback violates the private-worker contract. */
+#if SQLITE_OS_WIN
+  TerminateProcess(GetCurrentProcess(), 90);
+#endif
+  _exit(90); /* No atexit handlers, C++/Rust unwinding or core dump. */
+}
+
+static int sqlite3PbContextInit(
+  sqlite3PbContext *p, const sqlite3_pb_options_v1 *options
+){
+  unsigned int i;
+  if( p==0 || options==0
+   || options->struct_size!=sizeof(*options)
+   || options->abi_version!=SQLITE_PB_ABI_VERSION
+   || options->flags!=0 || options->context==0
+   || options->xNative==0 || options->xTerminal==0
+   || options->profile<SQLITE_PB_PROFILE_SELECTED_H0
+   || options->profile>SQLITE_PB_PROFILE_RECONCILE
+  ) return SQLITE_MISUSE;
+#ifndef SQLITE_POINTBREAK_QUALIFICATION
+  if( options->profile>SQLITE_PB_PROFILE_READY_RESUME
+   && options->profile<SQLITE_PB_PROFILE_APPEND
+   && options->profile!=SQLITE_PB_PROFILE_ORDINARY_READ_SNAPSHOT ) return SQLITE_MISUSE;
+#endif
+  for(i=0; i<4; i++) if( options->reserved[i]!=0 ) return SQLITE_MISUSE;
+  memset(p, 0, sizeof(*p));
+  p->options = *options;
+  p->magic = SQLITE_PB_CONTEXT_MAGIC;
+  p->writer = (options->profile>=SQLITE_PB_PROFILE_CREATE_INIT
+           && options->profile<=SQLITE_PB_PROFILE_READY_RESUME)
+           || options->profile==SQLITE_PB_PROFILE_APPEND
+           || options->profile==SQLITE_PB_PROFILE_RECONCILE;
+  return SQLITE_OK;
+}
+
+static int sqlite3PbNextGeneration(sqlite3PbContext *p){
+  if( p->generation==(sqlite3_uint64)-1 ) return sqlite3PbLatch(p,SQLITE_TOOBIG);
+  p->generation++;
+  return SQLITE_OK;
+}
+
+/* Admission caller must first establish safe native ownership/association. */
+static int sqlite3PbVisitNative(
+  sqlite3PbContext *p, unsigned int role, unsigned int kind,
+  unsigned int phase, sqlite3_uint64 handle
+){
+  sqlite3_pb_native_v1 native;
+  unsigned int bit;
+  int rc;
+  if( p==0 ) return SQLITE_OK;
+  if( p->inCallback || role<SQLITE_PB_ROLE_MAIN || role>SQLITE_PB_ROLE_MAIN_JOURNAL
+   || (kind!=SQLITE_PB_NATIVE_FD && kind!=SQLITE_PB_NATIVE_WIN_HANDLE)
+   || phase<SQLITE_PB_PHASE_ADMIT || phase>SQLITE_PB_PHASE_RETIRE
+  ) return sqlite3PbLatch(p,SQLITE_MISUSE);
+  bit = 1u<<role;
+  /* First errors must not suppress the safe retirement/close observations. */
+  if( p->firstError!=SQLITE_OK && phase!=SQLITE_PB_PHASE_RETIRE ) return p->firstError;
+  if( phase==SQLITE_PB_PHASE_ADMIT ){
+    if( (p->admittedRoles&bit)!=0
+     || ((p->everRoles&bit)!=0 && role!=SQLITE_PB_ROLE_MAIN_JOURNAL)
+    ) return sqlite3PbLatch(p,SQLITE_CANTOPEN);
+    if( sqlite3PbNextGeneration(p)!=SQLITE_OK ) return p->firstError;
+  }else if( (p->admittedRoles&bit)==0 || p->handles[role]!=handle
+         || p->kinds[role]!=kind ){
+    return sqlite3PbLatch(p,SQLITE_CANTOPEN);
+  }
+  native.struct_size = sizeof(native);
+  native.role = role;
+  native.kind = kind;
+  native.phase = phase;
+  native.handle = handle;
+  native.generation = p->generation;
+  p->inCallback = 1;
+  rc = p->options.xNative(p->options.context, &native);
+  p->inCallback = 0;
+  sqlite3PbLatch(p, rc);
+  if( phase==SQLITE_PB_PHASE_ADMIT && rc==SQLITE_OK ){
+    p->handles[role] = handle;
+    p->kinds[role] = kind;
+    p->admittedRoles |= bit;
+    p->everRoles |= bit;
+    p->detachedRoles &= ~bit;
+    p->sharedRoles &= ~bit;
+    p->closedRoles &= ~bit;
+  }
+  if( phase==SQLITE_PB_PHASE_RETIRE ) p->retiringRoles |= bit;
+  return p->firstError;
+}
+
+/* Notify while the native handle is still borrowed and known to be owned. */
+static void sqlite3PbBeforeNativeClose(
+  sqlite3PbContext *p, unsigned int role, unsigned int kind, sqlite3_uint64 handle
+){
+  unsigned int bit;
+  if( p==0 ) return;
+  if( role<1 || role>5 ) sqlite3PbTerminal(p,SQLITE_MISUSE);
+  bit = 1u<<role;
+  if( p->inCallback || (p->admittedRoles&bit)==0
+   || p->handles[role]!=handle || p->kinds[role]!=kind
+  ) sqlite3PbTerminal(p,SQLITE_IOERR_CLOSE);
+  if( (p->retiringRoles&bit)==0 ){
+    sqlite3PbVisitNative(p,role,kind,SQLITE_PB_PHASE_RETIRE,handle);
+  }
+}
+
+/* Only after confirmed close or transfer to upstream sibling/deferred ownership. */
+static void sqlite3PbDetached(sqlite3PbContext *p, unsigned int role, int shared){
+  unsigned int bit;
+  if( p==0 ) return;
+  if( role<1 || role>5 ) sqlite3PbTerminal(p,SQLITE_MISUSE);
+  bit = 1u<<role;
+  if( (p->retiringRoles&bit)==0 ) sqlite3PbTerminal(p,SQLITE_IOERR_CLOSE);
+  p->admittedRoles &= ~bit;
+  p->retiringRoles &= ~bit;
+  p->detachedRoles |= bit;
+  if( shared ) p->sharedRoles |= bit;
+  else p->closedRoles |= bit;
+  p->handles[role] = 0;
+  p->kinds[role] = 0;
+}
+
+static void sqlite3PbShmDetached(sqlite3PbContext *ctx, int mappingShared, int lockShared){
+  if( ctx==0 ) return;
+  if( ctx->retiringRoles&(1u<<SQLITE_PB_ROLE_SHM_MAPPING) )
+    sqlite3PbDetached(ctx,SQLITE_PB_ROLE_SHM_MAPPING,mappingShared);
+  if( ctx->retiringRoles&(1u<<SQLITE_PB_ROLE_SHM_LOCK) )
+    sqlite3PbDetached(ctx,SQLITE_PB_ROLE_SHM_LOCK,lockShared);
+}
+
+static int sqlite3PbName(const char *z, const char *expected){
+  return z!=0 && sqlite3_stricmp(z,expected)==0;
+}
+static int sqlite3PbTable(const char *z){
+  return sqlite3PbName(z,"meta") || sqlite3PbName(z,"baseline")
+      || sqlite3PbName(z,"attempt") || sqlite3PbName(z,"receipt")
+      || sqlite3PbName(z,"current");
+}
+
+/* Fixed derived schema. These grants apply only to a Rust-attested cursor
+** target; they never broaden a ledger connection's operation policy. */
+static int sqlite3PbProjectionColumn(const char *table, const char *column){
+  static const struct { const char *table; const char *columns; } schema[] = {
+    {"cursor_meta","|singleton|store_id|profile_id|schema_version|epoch|head_sequence|authority_stamp_json|bootstrap_state|quarantine_reason|"},
+    {"cursor_attempt","|attempt_hash|"},
+    {"cursor_intent","|singleton|epoch|sequence|logical_reread_key|validation_witness|attempt_hash|attempt_token|"},
+    {"cursor_receipt","|sequence|epoch|logical_reread_key_hash|validation_witness_hash|attempt_hash|attempt_token|"},
+    {"authority_record_identity","|key_digest|record_hash|event_payload_hash|"},
+    {"locator_checkpoint","|singleton|store_id|profile_id|schema_version|epoch|applied_sequence|observed_sequence|"},
+    {"locator_event","|sequence|epoch|event_hash|normalized_occurred_at|event_type_id|journal_id|subject_id|track_id|payload_hash|"},
+    {"locator_event_type","|id|value|"},
+    {"locator_journal","|id|value|"},
+    {"locator_subject","|id|value|"},
+    {"locator_track","|id|value|"},
+    {"semantic_meta","|singleton|profile_id|schema_version|epoch|applied_sequence|"},
+    {"semantic_identity_prefix","|id|value|"},
+    {"semantic_actor","|id|value|"},
+    {"semantic_event_fact","|sequence|revision_prefix_id|revision_digest|revision_raw|semantic_prefix_id|semantic_digest|semantic_raw|content_prefix_id|content_digest|content_raw|occurred_at|assertion_mode|actor_id|"},
+    {"semantic_revision_fact","|sequence|object_id|engagement_id|supersedes_json|base_commit_oid|capture_commit_oid|capture_tree_oid|"},
+    {"semantic_assessment_fact","|sequence|assessment|replaces_json|related_observations_json|related_requests_json|revision_scoped|"},
+    {"semantic_request_fact","|sequence|reason_code|title|"},
+    {"semantic_response_fact","|sequence|request_id|"},
+    {"semantic_validation_fact","|sequence|check_name|status|exit_code|completed_at|log_hashes_json|"},
+    {"semantic_commit_association_fact","|sequence|commit_oid|tree_oid|"},
+    {"semantic_commit_withdrawal_fact","|sequence|association_id|"},
+    {"semantic_ref_association_fact","|sequence|ref_name|head_oid|"},
+    {"semantic_ref_withdrawal_fact","|sequence|association_id|"},
+    {"semantic_change_fact","|sequence|fact_json|"},
+    {"semantic_revision_proposal_carrier","|sequence|revision_id|object_artifact_content_hash|"},
+    {"semantic_revision_proposal_conflict","|revision_id|object_artifact_content_hash|first_conflict_sequence|"},
+    {"semantic_representative","|family_id|semantic_key_prefix_id|semantic_key_digest|semantic_key_raw|semantic_key_hash|sequence|"},
+    {"semantic_duplicate_projection","|family|semantic_key|event_count|event_ids_json|"},
+    {"semantic_state_projection","|singleton|journal_id|current_revision_id|current_object_id|revision_count|event_count|observation_count|assessment_count|validation_check_count|input_request_count|open_input_request_count|open_operative_input_request_count|"},
+    {"product_history_meta","|singleton|profile_id|schema_version|epoch|applied_sequence|"},
+    {"product_history_tag","|sequence|tag_key|"},
+    {"product_history_tag_value","|sequence|tag_value|"},
+    {"product_history_signature","|sequence|target_event_id|"},
+    {"product_revision","|sequence|revision_id|captured_at|captured_at_millis|"},
+    {"product_revision_edge","|sequence|superseded_revision_id|"},
+    {"product_history_event","|sequence|request_state|"},
+    {"product_history_revision_reference","|sequence|source_kind|reference_role|resolution|revision_id|object_artifact_content_hash|historical_change_eligible|"},
+    {"product_history_membership_claim","|sequence|claim_id|change_id|revision_id|"},
+    {"product_history_membership_withdrawal","|sequence|claim_id|"},
+    {"product_history_relation_claim","|sequence|claim_id|change_id|successor_revision_id|successor_object_artifact_content_hash|predecessor_revision_id|predecessor_object_artifact_content_hash|"},
+    {"product_history_relation_withdrawal","|sequence|claim_id|"},
+    {"product_history_change_correlation","|sequence|change_id|correlation_role|source_kind|source_id|support_sequence|"},
+    {"product_history_content_reference","|sequence|content_prefix_id|content_digest|content_raw|content_key_hash|"},
+    {"reader_projection_checkpoint","|singleton|checkpoint_json|"},
+    {"append_progress_binding","|singleton|binding_json|"},
+    {"cursor_receipt_text","|sequence|epoch|logical_reread_key_hash|validation_witness|attempt_token|"},
+    {"locator_event_text","|sequence|epoch|event_id|normalized_occurred_at|replay_key|event_type|journal_id|subject_id|track_id|payload_hash|"},
+    {"semantic_representative_text","|family_id|family|semantic_key|semantic_key_hash|sequence|"},
+    {"semantic_event_fact_text","|sequence|revision_id|semantic_id|content_hash|occurred_at|assertion_mode|actor_id|revision_prefix_id|revision_digest|semantic_prefix_id|semantic_digest|content_prefix_id|content_digest|"},
+  };
+  unsigned int i;
+  for(i=0; i<sizeof(schema)/sizeof(schema[0]); i++){
+    if( sqlite3PbName(table,schema[i].table) ){
+      const char *at;
+      size_t length;
+      if( column==0 || column[0]==0 ) return 1;
+      length = strlen(column);
+      for(at=schema[i].columns; *at; at++){
+        if( *at=='|' && sqlite3_strnicmp(at+1,column,(int)length)==0
+         && strlen(at+1)>length && at[length+1]=='|' ) return 1;
+      }
+      return 0;
+    }
+  }
+  return 0;
+}
+static int sqlite3PbProjectionView(const char *name){
+  return sqlite3PbName(name,"cursor_receipt_text")
+      || sqlite3PbName(name,"locator_event_text")
+      || sqlite3PbName(name,"semantic_representative_text")
+      || sqlite3PbName(name,"semantic_event_fact_text");
+}
+static int sqlite3PbProjectionIndex(const char *index, const char *table){
+  static const struct { const char *index; const char *table; } indexes[] = {
+    {"locator_event_display","locator_event"},
+    {"locator_event_cursor","locator_event"},
+    {"locator_event_target","locator_event"},
+    {"semantic_revision_engagement","semantic_revision_fact"},
+    {"semantic_response_request","semantic_response_fact"},
+    {"semantic_revision_proposal_exact","semantic_revision_proposal_carrier"},
+    {"semantic_representative_sequence","semantic_representative"},
+    {"semantic_event_fact_revision","semantic_event_fact"},
+    {"semantic_event_fact_content","semantic_event_fact"},
+    {"product_history_tag_key","product_history_tag"},
+    {"product_history_tag_value_lookup","product_history_tag_value"},
+    {"product_history_signature_target","product_history_signature"},
+    {"product_revision_identity","product_revision"},
+    {"product_revision_chronological","product_revision"},
+    {"product_revision_edge_target","product_revision_edge"},
+    {"product_history_event_request_state","product_history_event"},
+    {"product_history_revision_reference_exact","product_history_revision_reference"},
+    {"product_history_revision_reference_unresolved","product_history_revision_reference"},
+    {"product_history_revision_reference_candidate","product_history_revision_reference"},
+    {"product_history_revision_reference_historical","product_history_revision_reference"},
+    {"product_history_membership_claim_identity","product_history_membership_claim"},
+    {"product_history_membership_claim_revision","product_history_membership_claim"},
+    {"product_history_membership_withdrawal_claim","product_history_membership_withdrawal"},
+    {"product_history_relation_claim_identity","product_history_relation_claim"},
+    {"product_history_relation_claim_successor","product_history_relation_claim"},
+    {"product_history_relation_claim_predecessor","product_history_relation_claim"},
+    {"product_history_relation_withdrawal_claim","product_history_relation_withdrawal"},
+    {"product_history_change_correlation_change","product_history_change_correlation"},
+    {"product_history_change_correlation_support","product_history_change_correlation"},
+    {"product_history_content_reference_lookup","product_history_content_reference"},
+  };
+  unsigned int i;
+  if( index==0 ) return 0;
+  /* A NULL table selects only fixed explicit names for SQLITE_REINDEX. */
+  if( table!=0 && strncmp(index,"sqlite_autoindex_",17)==0 ){
+    size_t n = strlen(table);
+    return sqlite3PbProjectionColumn(table,0)
+        && strncmp(index+17,table,n)==0 && index[17+n]=='_';
+  }
+  for(i=0; i<sizeof(indexes)/sizeof(indexes[0]); i++){
+    if( sqlite3PbName(index,indexes[i].index)
+     && (table==0 || sqlite3PbName(table,indexes[i].table)) ) return 1;
+  }
+  return 0;
+}
+static int sqlite3PbProjectionAuthorize(
+  sqlite3PbContext *p, int code, const char *a, const char *b,
+  const char *zDb, const char *zContext
+){
+  int create = p->writer && p->options.profile==SQLITE_PB_PROFILE_CREATE_INIT;
+  int schema = sqlite3PbName(a,"sqlite_schema") || sqlite3PbName(a,"sqlite_master");
+  if( p->inCallback || (zDb!=0 && !sqlite3PbName(zDb,"main")) ) return SQLITE_DENY;
+  /* Only the fixed read views are allowed; triggers/other views remain denied. */
+  if( zContext!=0 && !sqlite3PbProjectionView(zContext) ) return SQLITE_DENY;
+  if( p->finishing ) return code==SQLITE_TRANSACTION && sqlite3PbName(a,"ROLLBACK")
+                           ? SQLITE_OK : SQLITE_DENY;
+  if( p->firstError!=SQLITE_OK ) return SQLITE_DENY;
+  if( !p->writer && p->db->autoCommit
+   && (code==SQLITE_SELECT || code==SQLITE_READ || code==SQLITE_PRAGMA) ) return SQLITE_DENY;
+  switch(code){
+    case SQLITE_SELECT: return SQLITE_OK;
+    case SQLITE_TRANSACTION:
+      return sqlite3PbName(a,"BEGIN") || sqlite3PbName(a,"COMMIT")
+          || sqlite3PbName(a,"ROLLBACK") ? SQLITE_OK : SQLITE_DENY;
+    case SQLITE_READ:
+      return schema || sqlite3PbProjectionColumn(a,b) ? SQLITE_OK : SQLITE_DENY;
+    case SQLITE_FUNCTION:
+      return sqlite3PbName(b,"count") || sqlite3PbName(b,"length")
+          || sqlite3PbName(b,"lower") || sqlite3PbName(b,"hex")
+          || sqlite3PbName(b,"coalesce") || sqlite3PbName(b,"max")
+          || sqlite3PbName(b,"min") || sqlite3PbName(b,"sum")
+          || sqlite3PbName(b,"substr") || sqlite3PbName(b,"glob")
+          || sqlite3PbName(b,"like") || sqlite3PbName(b,"typeof")
+          ? SQLITE_OK : SQLITE_DENY;
+    case SQLITE_PRAGMA:
+      if( b==0 && (sqlite3PbName(a,"user_version")
+       || sqlite3PbName(a,"application_id") || sqlite3PbName(a,"schema_version")) ) return SQLITE_OK;
+      if( sqlite3PbName(a,"table_info") && sqlite3PbProjectionColumn(b,0) ) return SQLITE_OK;
+      if( !create ) return SQLITE_DENY;
+      if( b==0 && (sqlite3PbName(a,"synchronous") || sqlite3PbName(a,"foreign_keys")) ) return SQLITE_OK;
+      if( (sqlite3PbName(a,"page_size") && sqlite3PbName(b,"4096"))
+       || (sqlite3PbName(a,"application_id") && sqlite3PbName(b,"1346520131"))
+       || (sqlite3PbName(a,"user_version") && sqlite3PbName(b,"4"))
+       || (sqlite3PbName(a,"journal_mode") && sqlite3PbName(b,"WAL"))
+       || (sqlite3PbName(a,"synchronous") && sqlite3PbName(b,"FULL"))
+       || (sqlite3PbName(a,"foreign_keys") && sqlite3PbName(b,"ON"))
+       || (sqlite3PbName(a,"fullfsync") && sqlite3PbName(b,"ON"))
+       || (sqlite3PbName(a,"cell_size_check") && sqlite3PbName(b,"ON"))
+       || (sqlite3PbName(a,"wal_checkpoint") && sqlite3PbName(b,"FULL")) ) return SQLITE_OK;
+      return SQLITE_DENY;
+    case SQLITE_CREATE_TABLE:
+      return create && sqlite3PbProjectionColumn(a,0)
+          && !sqlite3PbProjectionView(a) ? SQLITE_OK : SQLITE_DENY;
+    case SQLITE_CREATE_INDEX:
+      return create && b!=0 && sqlite3PbProjectionIndex(a,b) ? SQLITE_OK : SQLITE_DENY;
+    case SQLITE_REINDEX:
+      /* CREATE INDEX refills the new index through this authorization event. */
+      return create && b==0 && zContext==0 && sqlite3PbName(zDb,"main")
+          && sqlite3PbProjectionIndex(a,0) ? SQLITE_OK : SQLITE_DENY;
+    case SQLITE_CREATE_VIEW:
+      return create && sqlite3PbProjectionView(a) ? SQLITE_OK : SQLITE_DENY;
+    case SQLITE_INSERT:
+      return create && (schema || (sqlite3PbProjectionColumn(a,0)
+          && !sqlite3PbProjectionView(a))) ? SQLITE_OK : SQLITE_DENY;
+    case SQLITE_UPDATE:
+      return create && (schema || (sqlite3PbProjectionColumn(a,b)
+          && !sqlite3PbProjectionView(a))) ? SQLITE_OK : SQLITE_DENY;
+    case SQLITE_DELETE:
+      return create && (sqlite3PbName(a,"cursor_intent")
+          || sqlite3PbName(a,"product_history_change_correlation")
+          || sqlite3PbName(a,"product_history_revision_reference")) ? SQLITE_OK : SQLITE_DENY;
+    default: return SQLITE_DENY;
+  }
+}
+
+/* Unreplaceable connection-local guard; callers still expose only fixed SQL. */
+static int sqlite3PbAuthorize(
+  void *arg, int code, const char *a, const char *b,
+  const char *zDb, const char *zContext
+){
+  sqlite3PbContext *p = (sqlite3PbContext*)arg;
+  int create = p->options.profile==SQLITE_PB_PROFILE_CREATE_INIT;
+  int append = p->options.profile==SQLITE_PB_PROFILE_APPEND;
+  int progress = append || p->options.profile==SQLITE_PB_PROFILE_RECONCILE;
+  if( p->target==SQLITE_PB_TARGET_PROJECTION )
+    return sqlite3PbProjectionAuthorize(p,code,a,b,zDb,zContext);
+  if( p->target!=SQLITE_PB_TARGET_LEDGER ) return SQLITE_DENY;
+  if( p->inCallback || zContext!=0 ) return SQLITE_DENY;
+  if( p->finishing ) return code==SQLITE_TRANSACTION && sqlite3PbName(a,"ROLLBACK")
+                           ? SQLITE_OK : SQLITE_DENY;
+  if( p->firstError!=SQLITE_OK ) return SQLITE_DENY;
+  if( zDb!=0 && !sqlite3PbName(zDb,"main") ) return SQLITE_DENY;
+  if( !p->writer && p->db->autoCommit
+   && (code==SQLITE_SELECT || code==SQLITE_READ || code==SQLITE_PRAGMA) )
+    return SQLITE_DENY;
+  switch( code ){
+    case SQLITE_SELECT: return SQLITE_OK;
+    case SQLITE_TRANSACTION:
+      return sqlite3PbName(a,"BEGIN") || sqlite3PbName(a,"COMMIT")
+          || sqlite3PbName(a,"ROLLBACK") ? SQLITE_OK : SQLITE_DENY;
+    case SQLITE_READ:
+      if( !p->writer && p->db->autoCommit ) return SQLITE_DENY;
+      return sqlite3PbTable(a) || sqlite3PbName(a,"sqlite_schema")
+          || sqlite3PbName(a,"sqlite_master") ? SQLITE_OK : SQLITE_DENY;
+    case SQLITE_FUNCTION:
+      return sqlite3PbName(b,"count") || ((create || progress || p->options.profile==SQLITE_PB_PROFILE_CERTIFY)
+          && (sqlite3PbName(b,"length")
+          || sqlite3PbName(b,"substr") || sqlite3PbName(b,"glob")))
+          ? SQLITE_OK : SQLITE_DENY;
+    case SQLITE_PRAGMA:
+      if( b==0 && (sqlite3PbName(a,"user_version")
+          || sqlite3PbName(a,"application_id") || sqlite3PbName(a,"schema_version")) ){
+        return p->writer || !p->db->autoCommit ? SQLITE_OK : SQLITE_DENY;
+      }
+      if( !p->writer ) return SQLITE_DENY;
+      if( b==0 && (sqlite3PbName(a,"synchronous")
+          || sqlite3PbName(a,"foreign_keys")) ) return SQLITE_OK;
+      if( (sqlite3PbName(a,"journal_mode") && sqlite3PbName(b,"WAL"))
+       || (sqlite3PbName(a,"synchronous") && sqlite3PbName(b,"FULL"))
+       || (sqlite3PbName(a,"foreign_keys") && sqlite3PbName(b,"ON"))
+       || (sqlite3PbName(a,"wal_checkpoint") && sqlite3PbName(b,"FULL"))
+       || (create && sqlite3PbName(a,"user_version") && sqlite3PbName(b,"1"))
+      ) return SQLITE_OK;
+      return SQLITE_DENY;
+    case SQLITE_CREATE_TABLE:
+      return create && sqlite3PbTable(a) ? SQLITE_OK : SQLITE_DENY;
+    case SQLITE_CREATE_INDEX:
+      return create && a!=0 && strncmp(a,"sqlite_autoindex_",17)==0
+          && sqlite3PbTable(b) ? SQLITE_OK : SQLITE_DENY;
+    case SQLITE_INSERT:
+      if( progress ) return (append && sqlite3PbName(a,"attempt"))
+                           || sqlite3PbName(a,"receipt") ? SQLITE_OK : SQLITE_DENY;
+      return create && (sqlite3PbName(a,"meta") || sqlite3PbName(a,"baseline")
+          || sqlite3PbName(a,"current") || sqlite3PbName(a,"sqlite_master"))
+          ? SQLITE_OK : SQLITE_DENY;
+    case SQLITE_UPDATE:
+      if( progress ) return
+        (sqlite3PbName(a,"meta") && (sqlite3PbName(b,"head")
+          || sqlite3PbName(b,"prefix_sha256") || sqlite3PbName(b,"native_stamp")))
+        || (sqlite3PbName(a,"current") && (sqlite3PbName(b,"phase")
+          || sqlite3PbName(b,"original_obligation_json") || sqlite3PbName(b,"proof_json")))
+        ? SQLITE_OK : SQLITE_DENY;
+      if( create && sqlite3PbName(a,"sqlite_master") ) return SQLITE_OK;
+      return p->options.profile==SQLITE_PB_PROFILE_CERTIFY && sqlite3PbName(a,"meta")
+          && (sqlite3PbName(b,"state") || sqlite3PbName(b,"native_stamp"))
+          ? SQLITE_OK : SQLITE_DENY;
+    default: return SQLITE_DENY;
+  }
+}
+
+static sqlite3PbContext *sqlite3PbOwner(sqlite3 *db, int writer){
+  sqlite3PbContext *p;
+  if( db==0 || !sqlite3SafetyCheckSickOrOk(db) ) return 0;
+  p = PB_CONTEXT(db);
+  if( p==0 || p->magic!=SQLITE_PB_CONTEXT_MAGIC || p->db!=db
+   || p->writer!=writer || p->inCallback || p->finishing ) return 0;
+  return p;
+}
+
+static int sqlite3PbVisitFile(sqlite3PbContext *p, sqlite3_file *file, unsigned role){
+  if( file==0 || file->pMethods==0 ) return sqlite3PbLatch(p,SQLITE_CANTOPEN);
+#if SQLITE_OS_UNIX
+  {
+    unixFile *f = (unixFile*)file;
+    if( (file->pMethods!=&posixIoMethods && file->pMethods!=&nolockIoMethods)
+     || PB_CONTEXT(f)!=p || f->pbRole!=role || f->h<0 )
+      return sqlite3PbLatch(p,SQLITE_CANTOPEN);
+    return sqlite3PbVisitNative(p,role,SQLITE_PB_NATIVE_FD,SQLITE_PB_PHASE_VISIT,
+                               (sqlite3_uint64)f->h);
+  }
+#elif SQLITE_OS_WIN
+  {
+    winFile *f = (winFile*)file;
+    if( file->pMethods!=&winIoMethod || PB_CONTEXT(f)!=p || f->pbRole!=role
+     || f->h==NULL || f->h==INVALID_HANDLE_VALUE ) return sqlite3PbLatch(p,SQLITE_CANTOPEN);
+    return sqlite3PbVisitNative(p,role,SQLITE_PB_NATIVE_WIN_HANDLE,SQLITE_PB_PHASE_VISIT,
+                               (sqlite3_uint64)(ULONG_PTR)f->h);
+  }
+#else
+  return sqlite3PbLatch(p,SQLITE_CANTOPEN);
+#endif
+}
+
+/* Visits existing objects only; successful return closes one generation/mask. */
+static int sqlite3PbInventory(sqlite3PbContext *p, unsigned required){
+  Pager *pager;
+  unsigned seen = 0;
+  int rc;
+  if( p->firstError!=SQLITE_OK ) return p->firstError;
+  if( (required&~SQLITE_PB_ROLE_MASK_ALL)!=0 || (required&2)==0
+   || (p->admittedRoles&required)!=required || p->retiringRoles!=0
+   || p->db->aDb[0].pBt==0 ) return sqlite3PbLatch(p,SQLITE_CANTOPEN);
+  rc = sqlite3PbNextGeneration(p);
+  if( rc!=SQLITE_OK ) return rc;
+  pager = sqlite3BtreePager(p->db->aDb[0].pBt);
+  if( PB_CONTEXT(pager)!=p ) return sqlite3PbLatch(p,SQLITE_MISUSE);
+  rc = sqlite3PbVisitFile(p,pager->fd,SQLITE_PB_ROLE_MAIN);
+  if( rc!=SQLITE_OK ) return rc;
+  seen |= 1u<<SQLITE_PB_ROLE_MAIN;
+  if( pager->pWal!=0 ){
+    if( PB_CONTEXT(pager->pWal)!=p ) return sqlite3PbLatch(p,SQLITE_MISUSE);
+    rc = sqlite3PbVisitFile(p,pager->pWal->pWalFd,SQLITE_PB_ROLE_WAL);
+    if( rc!=SQLITE_OK ) return rc;
+    seen |= 1u<<SQLITE_PB_ROLE_WAL;
+  }
+  if( isOpen(pager->jfd) && !sqlite3JournalIsInMemory(pager->jfd) ){
+    if( !p->writer ) return sqlite3PbLatch(p,SQLITE_READONLY);
+    rc = sqlite3PbVisitFile(p,pager->jfd,SQLITE_PB_ROLE_MAIN_JOURNAL);
+    if( rc!=SQLITE_OK ) return rc;
+    seen |= 1u<<SQLITE_PB_ROLE_MAIN_JOURNAL;
+  }
+#if SQLITE_OS_UNIX
+  {
+    unixFile *main = (unixFile*)pager->fd;
+    if( main->pShm ){
+      unixShmNode *node = main->pShm->pShmNode;
+      sqlite3_mutex_enter(node->pShmMutex);
+      if( node->hShm<0 || (!p->writer && !node->isReadonly)
+       || (p->writer && node->isReadonly) ) rc = sqlite3PbLatch(p,SQLITE_READONLY);
+      else{
+        rc = sqlite3PbVisitNative(p,SQLITE_PB_ROLE_SHM_MAPPING,SQLITE_PB_NATIVE_FD,
+                                 SQLITE_PB_PHASE_VISIT,(sqlite3_uint64)node->hShm);
+        if( rc==SQLITE_OK ) rc = sqlite3PbVisitNative(p,SQLITE_PB_ROLE_SHM_LOCK,
+            SQLITE_PB_NATIVE_FD,SQLITE_PB_PHASE_VISIT,(sqlite3_uint64)node->hShm);
+      }
+      sqlite3_mutex_leave(node->pShmMutex);
+      if( rc!=SQLITE_OK ) return rc;
+      seen |= (1u<<SQLITE_PB_ROLE_SHM_MAPPING)|(1u<<SQLITE_PB_ROLE_SHM_LOCK);
+    }
+  }
+#elif SQLITE_OS_WIN
+  {
+    winFile *main = (winFile*)pager->fd;
+    if( main->pShm ){
+      winShm *shm = main->pShm;
+      winShmNode *node = shm->pShmNode;
+      HANDLE lock = node->bUseSharedLockHandle ? node->hSharedShm : shm->hShm;
+      sqlite3_mutex_enter(node->mutex);
+      if( node->hSharedShm==NULL || node->hSharedShm==INVALID_HANDLE_VALUE
+       || lock==NULL || lock==INVALID_HANDLE_VALUE
+       || (!p->writer && (!node->isReadonly || !shm->bReadonly))
+       || (p->writer && (node->isReadonly || shm->bReadonly))
+      ) rc = sqlite3PbLatch(p,SQLITE_READONLY);
+      else{
+        rc = sqlite3PbVisitNative(p,SQLITE_PB_ROLE_SHM_MAPPING,SQLITE_PB_NATIVE_WIN_HANDLE,
+            SQLITE_PB_PHASE_VISIT,(sqlite3_uint64)(ULONG_PTR)node->hSharedShm);
+        if( rc==SQLITE_OK ) rc = sqlite3PbVisitNative(p,SQLITE_PB_ROLE_SHM_LOCK,
+            SQLITE_PB_NATIVE_WIN_HANDLE,SQLITE_PB_PHASE_VISIT,(sqlite3_uint64)(ULONG_PTR)lock);
+      }
+      sqlite3_mutex_leave(node->mutex);
+      if( rc!=SQLITE_OK ) return rc;
+      seen |= (1u<<SQLITE_PB_ROLE_SHM_MAPPING)|(1u<<SQLITE_PB_ROLE_SHM_LOCK);
+    }
+  }
+#endif
+  return seen==p->admittedRoles && (seen&required)==required
+       ? SQLITE_OK : sqlite3PbLatch(p,SQLITE_CANTOPEN);
+}
+
+SQLITE_API int sqlite3_pb_reader_visit_v1(sqlite3 *db, unsigned required){
+  sqlite3PbContext *p = sqlite3PbOwner(db,0);
+  return p ? sqlite3PbInventory(p,required) : SQLITE_MISUSE;
+}
+SQLITE_API int sqlite3_pb_writer_visit_v1(sqlite3 *db, unsigned required){
+  sqlite3PbContext *p = sqlite3PbOwner(db,1);
+  return p ? sqlite3PbInventory(p,required) : SQLITE_MISUSE;
+}
+
+static int sqlite3PbSyncFile(sqlite3PbContext *p, sqlite3_file *file){
+#if SQLITE_OS_UNIX
+  unixFile *f = (unixFile*)file;
+  int rc;
+  if( f->ctrlFlags&UNIXFILE_RDONLY ) return sqlite3PbLatch(p,SQLITE_READONLY);
+  do{ rc = fsync(f->h); }while( rc<0 && errno==EINTR );
+  if( rc==0 ){
+    do{ rc = fcntl(f->h,F_FULLFSYNC); }while( rc<0 && errno==EINTR );
+  }
+  return rc==0 ? SQLITE_OK : sqlite3PbLatch(p,SQLITE_IOERR_FSYNC);
+#elif SQLITE_OS_WIN
+  winFile *f = (winFile*)file;
+  if( f->ctrlFlags&WINFILE_RDONLY ) return sqlite3PbLatch(p,SQLITE_READONLY);
+  return osFlushFileBuffers(f->h) ? SQLITE_OK : sqlite3PbLatch(p,SQLITE_IOERR_FSYNC);
+#else
+  return sqlite3PbLatch(p,SQLITE_MISUSE);
+#endif
+}
+SQLITE_API int sqlite3_pb_writer_barrier_v1(sqlite3 *db, unsigned flags){
+  sqlite3PbContext *p = sqlite3PbOwner(db,1);
+  Pager *pager;
+  int rc;
+  if( p==0 || flags!=0 || !db->autoCommit ) return SQLITE_MISUSE;
+  rc = sqlite3PbInventory(p,(1u<<SQLITE_PB_ROLE_MAIN)|(1u<<SQLITE_PB_ROLE_WAL));
+  if( rc!=SQLITE_OK ) return rc;
+  pager = sqlite3BtreePager(db->aDb[0].pBt);
+  rc = sqlite3PbSyncFile(p,pager->fd);
+  if( rc==SQLITE_OK ) rc = sqlite3PbSyncFile(p,pager->pWal->pWalFd);
+  return rc==SQLITE_OK ? sqlite3PbInventory(p,p->admittedRoles) : rc;
+}
+
+static int sqlite3PbOpen(
+  const char *path, const sqlite3_pb_options_v1 *options, sqlite3 **out, int writer
+){
+  sqlite3PbContext initial, *p;
+  const char *vfs;
+  sqlite3_uint64 required = SQLITE_PB_CAP_NATIVE_OWNERSHIP|SQLITE_PB_CAP_EARLY_CONTEXT
+                          |SQLITE_PB_CAP_EXPLICIT_FINISH|SQLITE_PB_CAP_NO_RETRY_BINDING;
+  int rc, flags;
+  if( out==0 ) return SQLITE_MISUSE;
+  *out = 0;
+  rc = sqlite3PbContextInit(&initial,options);
+  if( rc!=SQLITE_OK || initial.writer!=writer ) return SQLITE_MISUSE;
+  if( !writer && options->profile!=SQLITE_PB_PROFILE_SELECTED_H0
+   && options->profile!=SQLITE_PB_PROFILE_ORDINARY_READ_SNAPSHOT ) return SQLITE_MISUSE;
+  required |= writer ? SQLITE_PB_CAP_WRITER_BARRIER
+                     : SQLITE_PB_CAP_READONLY_SHM|SQLITE_PB_CAP_NO_PERSISTENT_MUTATION;
+  if( options->profile==SQLITE_PB_PROFILE_APPEND
+   || options->profile==SQLITE_PB_PROFILE_RECONCILE )
+    required |= SQLITE_PB_CAP_APPEND_PROTOCOL;
+  /* Require the complete native ownership/mutation ABI before any acquisition. */
+  if( (sqlite3_pb_reader_abi_v1()->capabilities&required)!=required ) return SQLITE_MISUSE;
+  if( path==0 || path[0]==0 ) return SQLITE_CANTOPEN;
+  {
+    const char *leaf = path;
+    const char *at;
+    /* Classify before acquisition. Rust independently attests actual Q handles
+    ** under retained N; this exact filename is not an authority credential. */
+    for(at=path; *at; at++) if( *at=='/' || *at=='\\' ) leaf=at+1;
+    if( strcmp(leaf,"ledger.sqlite")==0 ) initial.target=SQLITE_PB_TARGET_LEDGER;
+    else if( strcmp(leaf,"cursor.sqlite3")==0 ){
+      if( options->profile!=SQLITE_PB_PROFILE_ORDINARY_READ_SNAPSHOT
+       && options->profile!=SQLITE_PB_PROFILE_CREATE_INIT ) return SQLITE_MISUSE;
+      initial.target=SQLITE_PB_TARGET_PROJECTION;
+    }else return SQLITE_CANTOPEN;
+  }
+#if SQLITE_OS_UNIX
+  if( path[0]!='/' ) return SQLITE_CANTOPEN;
+  vfs = "unix"; /* The dispatcher independently requires the POSIX finder. */
+#if SQLITE_ENABLE_LOCKING_STYLE
+  vfs = "unix-posix";
+#endif
+#elif SQLITE_OS_WIN
+  {
+    const char *drive = path;
+    if( strncmp(path,"\\\\?\\",4)==0 ) drive += 4;
+    if( !((drive[0]>='A' && drive[0]<='Z') || (drive[0]>='a' && drive[0]<='z'))
+     || drive[1]!=':' || (drive[2]!='\\' && drive[2]!='/')
+     || MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,path,-1,0,0)==0
+    ) return SQLITE_CANTOPEN;
+  }
+  vfs = "win32-longpath";
+#else
+  return SQLITE_CANTOPEN;
+#endif
+  p = sqlite3_malloc64(sizeof(*p));
+  if( p==0 ) return SQLITE_NOMEM;
+  *p = initial;
+  flags = (writer ? SQLITE_OPEN_READWRITE : SQLITE_OPEN_READONLY)
+        | SQLITE_OPEN_PRIVATECACHE | SQLITE_OPEN_NOMUTEX
+        | SQLITE_OPEN_NOFOLLOW | SQLITE_OPEN_EXRESCODE;
+  rc = openDatabase(path,out,(unsigned)flags,vfs,p);
+  sqlite3PbLatch(p,rc);
+  if( *out==0 ){
+    if( p->db!=0 || p->admittedRoles!=0 ) sqlite3PbTerminal(p,SQLITE_IOERR_CLOSE);
+    sqlite3_free(p);
+    return rc;
+  }
+  if( p->db!=*out ) sqlite3PbTerminal(p,SQLITE_MISUSE);
+  if( rc==SQLITE_OK ){
+    (*out)->flags |= SQLITE_NoCkptOnClose;
+    (*out)->flags &= ~(SQLITE_LoadExtension|SQLITE_LoadExtFunc);
+    if( (p->admittedRoles&(1u<<SQLITE_PB_ROLE_MAIN))==0 ) sqlite3PbLatch(p,SQLITE_CANTOPEN);
+    if( writer && p->firstError==SQLITE_OK ){
+      Pager *pager = sqlite3BtreePager((*out)->aDb[0].pBt);
+      int persist = 1;
+      sqlite3PbLatch(p,sqlite3OsFileControl(pager->fd,SQLITE_FCNTL_PERSIST_WAL,&persist));
+      if( p->firstError==SQLITE_OK ){
+        persist = -1;
+        sqlite3PbLatch(p,sqlite3OsFileControl(pager->fd,SQLITE_FCNTL_PERSIST_WAL,&persist));
+        if( persist!=1 ) sqlite3PbLatch(p,SQLITE_CANTOPEN);
+      }
+    }
+  }
+  if( !writer && p->firstError==SQLITE_OK ){
+    sqlite3_stmt *begin = 0;
+    /* BEGIN is itself bIsReader. Admit only this engine-owned statement while
+    ** establishing the transaction, retaining the caller and reentry fences. */
+    rc = sqlite3_prepare_v2(*out,"BEGIN",-1,&begin,0);
+    if( rc==SQLITE_OK && begin==0 ) rc = SQLITE_MISUSE;
+    if( rc==SQLITE_OK ){
+      p->readerBegin = begin;
+      rc = sqlite3_step(begin);
+      p->readerBegin = 0; /* Revoke before finalization or any result escapes. */
+      if( rc==SQLITE_DONE ){
+        rc = (*out)->autoCommit ? SQLITE_MISUSE : SQLITE_OK;
+      }else if( rc==SQLITE_ROW || rc==SQLITE_OK ){
+        rc = SQLITE_MISUSE;
+      }
+    }
+    sqlite3PbLatch(p,rc);
+    p->readerBegin = 0;
+    sqlite3PbLatch(p,sqlite3_finalize(begin));
+    if( p->firstError==SQLITE_OK && (*out)->autoCommit )
+      sqlite3PbLatch(p,SQLITE_MISUSE);
+  }
+  return p->firstError; /* Every non-NULL result remains owned, including failure. */
+}
+SQLITE_API int sqlite3_pb_reader_open_v1(
+  const char *path, const sqlite3_pb_options_v1 *options, sqlite3 **out
+){
+  return sqlite3PbOpen(path,options,out,0);
+}
+SQLITE_API int sqlite3_pb_writer_open_v1(
+  const char *path, const sqlite3_pb_options_v1 *options, sqlite3 **out
+){
+  return sqlite3PbOpen(path,options,out,1);
+}
+
+static int sqlite3PbFinish(sqlite3 **slot, sqlite3_pb_finish_v1 *result, int writer){
+  sqlite3 *db;
+  sqlite3_stmt *statement;
+  sqlite3PbContext *p;
+  int rc;
+  if( slot==0 || result==0 || result->struct_size!=sizeof(*result)
+   || result->abi_version!=SQLITE_PB_ABI_VERSION ) return SQLITE_MISUSE;
+  memset(result,0,sizeof(*result));
+  result->struct_size = sizeof(*result);
+  result->abi_version = SQLITE_PB_ABI_VERSION;
+  db = *slot;
+  if( db==0 ) return SQLITE_OK;
+  p = sqlite3PbOwner(db,writer);
+  if( p==0 ) return SQLITE_MISUSE;
+  p->finishing = 1;
+  while( (statement=(sqlite3_stmt*)db->pVdbe)!=0 ){
+    sqlite3PbLatch(p,sqlite3_finalize(statement));
+    if( db->pVdbe==(Vdbe*)statement ) sqlite3PbTerminal(p,SQLITE_IOERR_CLOSE);
+  }
+  if( !db->autoCommit ){
+    if( db->eOpenState!=SQLITE_STATE_OPEN ) sqlite3PbTerminal(p,SQLITE_IOERR_CLOSE);
+    sqlite3PbLatch(p,sqlite3_exec(db,"ROLLBACK",0,0,0));
+    if( !db->autoCommit ) sqlite3PbTerminal(p,SQLITE_IOERR_CLOSE);
+  }
+  rc = sqlite3_close(db);
+  if( rc!=SQLITE_OK || p->db!=0 || p->admittedRoles!=0 || p->retiringRoles!=0
+   || p->detachedRoles!=p->everRoles
+   || (p->sharedRoles|p->closedRoles)!=p->detachedRoles
+   || (p->sharedRoles&p->closedRoles)!=0
+  ) sqlite3PbTerminal(p,rc==SQLITE_OK ? SQLITE_IOERR_CLOSE : rc);
+  *slot = 0; /* Consume only after confirmed object destruction and detachment. */
+  result->detached_roles = p->detachedRoles;
+  result->shared_roles = p->sharedRoles;
+  result->closed_roles = p->closedRoles;
+  result->first_error = p->firstError;
+  result->generation = p->generation;
+  rc = p->firstError;
+  p->magic = 0;
+  memset(&p->options,0,sizeof(p->options));
+  sqlite3_free(p);
+  return rc;
+}
+SQLITE_API int sqlite3_pb_reader_finish_v1(sqlite3 **slot, sqlite3_pb_finish_v1 *result){
+  return sqlite3PbFinish(slot,result,0);
+}
+SQLITE_API int sqlite3_pb_writer_finish_v1(sqlite3 **slot, sqlite3_pb_finish_v1 *result){
+  return sqlite3PbFinish(slot,result,1);
+}
+#endif /* SQLITE_POINTBREAK_PRIVATE_ABI */

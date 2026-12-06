@@ -14344,4 +14344,105 @@ struct fts5_api {
 #endif /* _FTS5_H */
 
 /******** End of fts5.h *********/
+
+/* Private, versioned native ownership ABI. Not an upstream SQLite interface. */
+#ifdef SQLITE_POINTBREAK_PRIVATE_ABI
+#ifdef __cplusplus
+extern "C" {
+#endif
+#define SQLITE_PB_ABI_VERSION 1
+#define SQLITE_PB_CAP_NATIVE_OWNERSHIP 0x01
+#define SQLITE_PB_CAP_EARLY_CONTEXT 0x02
+#define SQLITE_PB_CAP_READONLY_SHM 0x04
+#define SQLITE_PB_CAP_NO_PERSISTENT_MUTATION 0x08
+#define SQLITE_PB_CAP_EXPLICIT_FINISH 0x10
+#define SQLITE_PB_CAP_WRITER_BARRIER 0x20
+#define SQLITE_PB_CAP_QUALIFICATION 0x40
+#define SQLITE_PB_CAP_NO_RETRY_BINDING 0x80
+#define SQLITE_PB_CAP_APPEND_PROTOCOL 0x100
+#define SQLITE_PB_ROLE_MASK_ALL 0x3e
+#define SQLITE_PB_ROLE_MAIN 1
+#define SQLITE_PB_ROLE_WAL 2
+#define SQLITE_PB_ROLE_SHM_MAPPING 3
+#define SQLITE_PB_ROLE_SHM_LOCK 4
+#define SQLITE_PB_ROLE_MAIN_JOURNAL 5
+#define SQLITE_PB_NATIVE_FD 1
+#define SQLITE_PB_NATIVE_WIN_HANDLE 2
+#define SQLITE_PB_PHASE_ADMIT 1
+#define SQLITE_PB_PHASE_VISIT 2
+#define SQLITE_PB_PHASE_RETIRE 3
+#define SQLITE_PB_PROFILE_SELECTED_H0 1
+#define SQLITE_PB_PROFILE_CREATE_INIT 2
+#define SQLITE_PB_PROFILE_REOPEN_INIT 3
+#define SQLITE_PB_PROFILE_CERTIFY 4
+#define SQLITE_PB_PROFILE_READY_RESUME 5
+#define SQLITE_PB_PROFILE_SCHEMA_EMPTY_BEFORE_CREATE 6
+#define SQLITE_PB_PROFILE_ORDINARY_READ_SNAPSHOT 7
+#define SQLITE_PB_PROFILE_NATIVE_DURABILITY_FIXTURE 8
+#define SQLITE_PB_PROFILE_APPEND 9
+#define SQLITE_PB_PROFILE_RECONCILE 10
+
+typedef struct sqlite3_pb_native_v1 sqlite3_pb_native_v1;
+struct sqlite3_pb_native_v1 {
+  unsigned int struct_size;
+  unsigned int role;
+  unsigned int kind;
+  unsigned int phase;
+  sqlite3_uint64 handle;  /* Borrowed only; never duplicate, close or retain it. */
+  sqlite3_uint64 generation; /* One synchronous inventory/admission generation. */
+};
+typedef struct sqlite3_pb_options_v1 sqlite3_pb_options_v1;
+struct sqlite3_pb_options_v1 {
+  unsigned int struct_size;
+  unsigned int abi_version;
+  unsigned int profile;
+  unsigned int flags;     /* Must be zero. */
+  void *context;          /* Stable until explicit native detachment completes. */
+  int (*xNative)(void*, const sqlite3_pb_native_v1*);
+  void (*xTerminal)(void*, int); /* Must not return or unwind across C. */
+  unsigned int reserved[4];     /* Must be zero. */
+};
+typedef struct sqlite3_pb_finish_v1 sqlite3_pb_finish_v1;
+struct sqlite3_pb_finish_v1 {
+  unsigned int struct_size;
+  unsigned int abi_version;
+  unsigned int detached_roles;
+  unsigned int shared_roles;
+  unsigned int closed_roles;
+  int first_error;
+  sqlite3_uint64 generation;
+};
+typedef struct sqlite3_pb_abi_v1 sqlite3_pb_abi_v1;
+struct sqlite3_pb_abi_v1 {
+  unsigned int struct_size;
+  unsigned int abi_version;
+  unsigned int options_size;
+  unsigned int native_size;
+  unsigned int finish_size;
+  unsigned int pointer_bits;
+  sqlite3_uint64 capabilities;
+};
+SQLITE_API const sqlite3_pb_abi_v1 *sqlite3_pb_reader_abi_v1(void);
+/* Opens refuse incomplete capabilities; finish never skips owned cleanup. */
+SQLITE_API int sqlite3_pb_reader_open_v1(
+  const char*, const sqlite3_pb_options_v1*, sqlite3**
+);
+SQLITE_API int sqlite3_pb_reader_visit_v1(sqlite3*, unsigned int);
+SQLITE_API int sqlite3_pb_reader_finish_v1(sqlite3**, sqlite3_pb_finish_v1*);
+SQLITE_API int sqlite3_pb_writer_open_v1(
+  const char*, const sqlite3_pb_options_v1*, sqlite3**
+);
+SQLITE_API int sqlite3_pb_writer_visit_v1(sqlite3*, unsigned int);
+SQLITE_API int sqlite3_pb_writer_barrier_v1(sqlite3*, unsigned int);
+SQLITE_API int sqlite3_pb_writer_finish_v1(sqlite3**, sqlite3_pb_finish_v1*);
+#ifdef SQLITE_POINTBREAK_QUALIFICATION
+SQLITE_API int sqlite3_pb_observer_open_v1(
+  const char*, const sqlite3_pb_options_v1*, sqlite3**
+);
+#endif
+#ifdef __cplusplus
+}
+#endif
+#endif /* SQLITE_POINTBREAK_PRIVATE_ABI */
+
 #endif /* SQLITE3_H */

@@ -39,7 +39,210 @@ fn copy_bindings<T: AsRef<Path>>(dir: &str, bindgen_name: &str, out_path: T) {
     std::fs::copy(from, out_path).expect("Could not copy bindings to output directory");
 }
 
+// Track absent inputs too: introducing an override must rerun admission.
+fn private_env_names(base: &str, target: &str) -> Vec<String> {
+    vec![
+        base.into(),
+        format!("{base}_{target}"),
+        format!("{base}_{}", target.replace('-', "_")),
+        format!("HOST_{base}"),
+        format!("TARGET_{base}"),
+    ]
+}
+
+// The private ABI is bound to this bundled engine and a closed native target set.
+fn check_private_configuration() {
+    if !cfg!(feature = "pointbreak-private-abi") {
+        return;
+    }
+    let target = env::var("TARGET").expect("Cargo must supply TARGET");
+    assert!(
+        matches!(
+            target.as_str(),
+            "aarch64-apple-darwin"
+                | "x86_64-apple-darwin"
+                | "x86_64-pc-windows-msvc"
+                | "aarch64-pc-windows-msvc"
+        ),
+        "private SQLite ABI: unsupported native target {target}"
+    );
+    let rejected = [
+        "CFLAGS",
+        "CXXFLAGS",
+        "CPPFLAGS",
+        "CL",
+        "_CL_",
+        "LIBSQLITE3_FLAGS",
+        "SQLITE_MAX_VARIABLE_NUMBER",
+        "SQLITE_MAX_EXPR_DEPTH",
+        "SQLITE_MAX_COLUMN",
+        "CRATE_CC_NO_DEFAULTS",
+        "CC_FORCE_DISABLE",
+        "CPATH",
+        "C_INCLUDE_PATH",
+        "CPLUS_INCLUDE_PATH",
+        "OBJC_INCLUDE_PATH",
+    ];
+    for base in rejected {
+        for name in private_env_names(base, &target) {
+            println!("cargo:rerun-if-env-changed={name}");
+            assert!(
+                env::var_os(&name).is_none(),
+                "private SQLite ABI: external compiler configuration {name}"
+            );
+        }
+    }
+    // Compiler/cache executables are trusted build tools. Let cc resolve its
+    // supported wrapper syntax; validate the resulting command below instead
+    // of treating a wrapper basename (or Rust's wrapper setting) as a guarantee.
+    for (name, value) in env::vars_os() {
+        let Some(name) = name.to_str() else { continue };
+        let upper = name.to_ascii_uppercase();
+        if let Some(feature) = name.strip_prefix("CARGO_FEATURE_") {
+            // Implicit dependency features are part of the existing bundled/default closure.
+            assert!(
+                matches!(
+                    feature,
+                    "BUNDLED"
+                        | "BUNDLED_BINDINGS"
+                        | "DEFAULT"
+                        | "CC"
+                        | "PKG_CONFIG"
+                        | "VCPKG"
+                        | "MIN_SQLITE_VERSION_3_34_1"
+                        | "POINTBREAK_PRIVATE_ABI"
+                        | "POINTBREAK_QUALIFICATION"
+                ),
+                "private SQLite ABI: unsupported feature {feature}"
+            );
+        }
+        let override_flag = rejected.iter().any(|flag| {
+            upper == *flag
+                || upper.starts_with(&format!("{flag}_"))
+                || upper.ends_with(&format!("_{flag}"))
+        });
+        assert!(
+            !override_flag,
+            "private SQLite ABI: external compiler flags {name}"
+        );
+        assert!(
+            !upper.starts_with("SQLITE_"),
+            "private SQLite ABI: external engine configuration {name}"
+        );
+        if upper == "LIBSQLITE3_SYS_USE_PKG_CONFIG" {
+            assert!(value == "0", "private SQLite ABI requires bundled SQLite");
+        }
+    }
+    assert!(
+        cfg!(feature = "bundled") && cfg!(feature = "bundled_bindings"),
+        "private SQLite ABI requires bundled source and bindings"
+    );
+}
+
+#[cfg(feature = "pointbreak-private-abi")]
+fn check_private_compiler(compiler: &cc::Tool) {
+    for (name, _) in compiler.env() {
+        let name = name.to_string_lossy().to_ascii_uppercase();
+        assert!(
+            !matches!(name.as_str(), "CL" | "_CL_" | "CFLAGS" | "CPPFLAGS"),
+            "private SQLite ABI: injected compiler environment {name}"
+        );
+    }
+    let command = compiler.to_command();
+    let mut arguments = command.get_args();
+    if command.get_program() != compiler.path().as_os_str() {
+        // cc prepends the real compiler when launching a wrapper. This checks
+        // command structure, not the identity or trustworthiness of either tool.
+        assert_eq!(
+            arguments.next(),
+            Some(compiler.path().as_os_str()),
+            "private SQLite ABI: unexpected compiler command structure"
+        );
+    }
+    let arguments: Vec<_> = arguments.collect();
+    // cc 1.2.65 keeps trailing CC arguments in cc_wrapper_args, outside args().
+    // Keep the existing no-external-arguments policy, including ABI switches,
+    // while permitting the wrapper/compiler pair itself.
+    assert!(
+        arguments
+            .iter()
+            .copied()
+            .eq(compiler.args().iter().map(|a| a.as_os_str())),
+        "private SQLite ABI: external compiler arguments in CC"
+    );
+    let mut definitions = std::collections::BTreeSet::new();
+    for arg in arguments {
+        let arg = arg
+            .to_str()
+            .expect("private SQLite ABI: non-text compiler flag");
+        // No response file, preincluded header, alternate driver configuration,
+        // preprocessor forwarding or plugin may supply uninspected definitions.
+        assert!(
+            ![
+                "@", "-include", "-imacros", "-Wp,", "-X", "-fplugin", "-specs", "--specs",
+                "--config", "-fmodule", "/FI", "/Yu", "/Yc", "/Fp", "/clang:"
+            ]
+            .iter()
+            .any(|prefix| arg.starts_with(prefix)),
+            "private SQLite ABI: indirect compiler configuration {arg}"
+        );
+        assert!(
+            !arg.starts_with("-U") && !arg.starts_with("/U"),
+            "private SQLite ABI: macro removal {arg}"
+        );
+        if let Some(value) = arg.strip_prefix("-D").or_else(|| arg.strip_prefix("/D")) {
+            assert!(
+                !value.is_empty(),
+                "private SQLite ABI: split macro argument"
+            );
+            let (name, setting) = value.split_once('=').unwrap_or((value, "1"));
+            if name.starts_with("SQLITE_") {
+                let allowed = matches!(
+                    name,
+                    "SQLITE_CORE"
+                        | "SQLITE_DEFAULT_FOREIGN_KEYS"
+                        | "SQLITE_ENABLE_API_ARMOR"
+                        | "SQLITE_ENABLE_COLUMN_METADATA"
+                        | "SQLITE_ENABLE_DBSTAT_VTAB"
+                        | "SQLITE_ENABLE_FTS3"
+                        | "SQLITE_ENABLE_FTS3_PARENTHESIS"
+                        | "SQLITE_ENABLE_FTS5"
+                        | "SQLITE_ENABLE_JSON1"
+                        | "SQLITE_ENABLE_LOAD_EXTENSION"
+                        | "SQLITE_ENABLE_MEMORY_MANAGEMENT"
+                        | "SQLITE_ENABLE_RTREE"
+                        | "SQLITE_ENABLE_STAT4"
+                        | "SQLITE_SOUNDEX"
+                        | "SQLITE_THREADSAFE"
+                        | "SQLITE_USE_URI"
+                        | "SQLITE_POINTBREAK_PRIVATE_ABI"
+                ) || (name == "SQLITE_POINTBREAK_QUALIFICATION"
+                    && cfg!(feature = "pointbreak-qualification"));
+                assert!(
+                    allowed && setting == "1" && definitions.insert(name),
+                    "private SQLite ABI: unexpected or duplicate macro {value}"
+                );
+            }
+        }
+    }
+    for required in [
+        "SQLITE_CORE",
+        "SQLITE_THREADSAFE",
+        "SQLITE_ENABLE_API_ARMOR",
+        "SQLITE_POINTBREAK_PRIVATE_ABI",
+    ] {
+        assert!(
+            definitions.contains(required),
+            "private SQLite ABI: missing compiler definition {required}"
+        );
+    }
+    let mut invocation = std::process::Command::new(command.get_program());
+    invocation.args(command.get_args());
+    println!("cargo:warning=private SQLite compiler: {invocation:?}");
+}
+
 fn main() {
+    check_private_configuration();
     let out_dir = env::var("OUT_DIR").unwrap();
     let out_path = Path::new(&out_dir).join("bindgen.rs");
     if cfg!(feature = "in_gecko") {
@@ -54,49 +257,20 @@ fn main() {
         || cfg!(feature = "loadable_extension")
     {
         build_linked::main(&out_dir, &out_path);
-    } else if cfg!(all(
-        feature = "sqlcipher",
-        not(feature = "bundled-sqlcipher")
-    )) {
-        if cfg!(feature = "bundled") || (win_target() && cfg!(feature = "bundled-windows")) {
-            println!(
-                "cargo:warning=For backwards compatibility, feature 'sqlcipher' overrides
-                features 'bundled' and 'bundled-windows'. If you want a bundled build of
-                SQLCipher (available for the moment only on Unix), use feature 'bundled-sqlcipher'
-                or 'bundled-sqlcipher-vendored-openssl' to also bundle OpenSSL crypto."
-            );
-        }
-        build_linked::main(&out_dir, &out_path);
-    } else if cfg!(feature = "bundled")
-        || (win_target() && cfg!(feature = "bundled-windows"))
-        || cfg!(feature = "bundled-sqlcipher")
-    {
-        #[cfg(any(
-            feature = "bundled",
-            feature = "bundled-windows",
-            feature = "bundled-sqlcipher"
-        ))]
+    } else if cfg!(feature = "bundled") || (win_target() && cfg!(feature = "bundled-windows")) {
+        #[cfg(any(feature = "bundled", feature = "bundled-windows"))]
         build_bundled::main(&out_dir, &out_path);
-        #[cfg(not(any(
-            feature = "bundled",
-            feature = "bundled-windows",
-            feature = "bundled-sqlcipher"
-        )))]
+        #[cfg(not(any(feature = "bundled", feature = "bundled-windows")))]
         panic!("The runtime test should not run this branch, which has not compiled any logic.")
     } else {
         build_linked::main(&out_dir, &out_path);
     }
 }
 
-#[cfg(any(
-    feature = "bundled",
-    feature = "bundled-windows",
-    feature = "bundled-sqlcipher"
-))]
+#[cfg(any(feature = "bundled", feature = "bundled-windows"))]
 mod build_bundled {
     use std::env;
-    use std::ffi::OsString;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use super::{is_compiler, win_target};
 
@@ -121,6 +295,10 @@ mod build_bundled {
         println!("cargo:rerun-if-changed={lib_name}/sqlite3.c");
         println!("cargo:rerun-if-changed=sqlite3/wasm32-wasi-vfs.c");
         let mut cfg = cc::Build::new();
+        if cfg!(feature = "pointbreak-private-abi") {
+            // Rust flags are not an alternate native configuration channel.
+            cfg.inherit_rustflags(false);
+        }
         cfg.file(format!("{lib_name}/sqlite3.c"))
             .flag("-DSQLITE_CORE")
             .flag("-DSQLITE_DEFAULT_FOREIGN_KEYS=1")
@@ -142,89 +320,6 @@ mod build_bundled {
             .flag("-DHAVE_ISNAN")
             .flag("-D_POSIX_THREAD_SAFE_FUNCTIONS") // cross compile with MinGW
             .warnings(false);
-
-        if cfg!(feature = "bundled-sqlcipher") {
-            cfg.flag("-DSQLITE_HAS_CODEC")
-                .flag("-DSQLITE_TEMP_STORE=2")
-                .flag("-DSQLITE_EXTRA_INIT=sqlcipher_extra_init")
-                .flag("-DSQLITE_EXTRA_SHUTDOWN=sqlcipher_extra_shutdown")
-                .flag("-DHAVE_STDINT_H=1");
-
-            let target = env::var("TARGET").unwrap();
-            let host = env::var("HOST").unwrap();
-
-            let is_windows = host.contains("windows") && target.contains("windows");
-            let is_apple = host.contains("apple") && target.contains("apple");
-
-            let lib_dir = env("OPENSSL_LIB_DIR").map(PathBuf::from);
-            let inc_dir = env("OPENSSL_INCLUDE_DIR").map(PathBuf::from);
-            let mut use_openssl = false;
-
-            let (lib_dir, inc_dir) = match (lib_dir, inc_dir) {
-                (Some(lib_dir), Some(inc_dir)) => {
-                    use_openssl = true;
-                    (vec![lib_dir], inc_dir)
-                }
-                (lib_dir, inc_dir) => match find_openssl_dir(&host, &target) {
-                    None => {
-                        if is_windows && !cfg!(feature = "bundled-sqlcipher-vendored-openssl") {
-                            panic!("Missing environment variable OPENSSL_DIR or OPENSSL_DIR is not set")
-                        } else {
-                            (vec![PathBuf::new()], PathBuf::new())
-                        }
-                    }
-                    Some(openssl_dir) => {
-                        let lib_dir = lib_dir.map(|d| vec![d]).unwrap_or_else(|| {
-                            let mut lib_dirs = vec![];
-                            // OpenSSL 3.0 now puts its libraries in lib64/ by default,
-                            // check for both it and lib/.
-                            if openssl_dir.join("lib64").exists() {
-                                lib_dirs.push(openssl_dir.join("lib64"));
-                            }
-                            if openssl_dir.join("lib").exists() {
-                                lib_dirs.push(openssl_dir.join("lib"));
-                            }
-                            lib_dirs
-                        });
-                        let inc_dir = inc_dir.unwrap_or_else(|| openssl_dir.join("include"));
-
-                        if !lib_dir.iter().all(|p| p.exists()) {
-                            panic!("OpenSSL library directory does not exist: {lib_dir:?}");
-                        }
-
-                        if !Path::new(&inc_dir).exists() {
-                            panic!(
-                                "OpenSSL include directory does not exist: {}",
-                                inc_dir.to_string_lossy()
-                            );
-                        }
-
-                        use_openssl = true;
-                        (lib_dir, inc_dir)
-                    }
-                },
-            };
-
-            if cfg!(feature = "bundled-sqlcipher-vendored-openssl") {
-                cfg.include(env::var("DEP_OPENSSL_INCLUDE").unwrap());
-                // cargo will resolve downstream to the static lib in
-                // openssl-sys
-            } else if use_openssl {
-                cfg.include(inc_dir.to_string_lossy().as_ref());
-                let lib_name = if is_windows { "libcrypto" } else { "crypto" };
-                println!("cargo:rustc-link-lib=dylib={lib_name}");
-                for lib_dir_item in &lib_dir {
-                    println!("cargo:rustc-link-search={}", lib_dir_item.to_string_lossy());
-                }
-            } else if is_apple {
-                cfg.flag("-DSQLCIPHER_CRYPTO_CC");
-                println!("cargo:rustc-link-lib=framework=Security");
-                println!("cargo:rustc-link-lib=framework=CoreFoundation");
-            } else {
-                // branch not taken on Windows, just `crypto` is fine.
-                println!("cargo:rustc-link-lib=dylib=crypto");
-            }
-        }
 
         // on android sqlite can't figure out where to put the temp files.
         // the bundled sqlite on android also uses `SQLITE_TEMP_STORE=3`.
@@ -304,42 +399,28 @@ mod build_bundled {
         }
         println!("cargo:rerun-if-env-changed=LIBSQLITE3_FLAGS");
 
+        if cfg!(feature = "pointbreak-private-abi") {
+            cfg.define("SQLITE_POINTBREAK_PRIVATE_ABI", "1");
+            if cfg!(feature = "pointbreak-qualification") {
+                cfg.define("SQLITE_POINTBREAK_QUALIFICATION", "1");
+            }
+            println!("cargo:rerun-if-changed=sqlite3/sqlite3.h");
+            println!("cargo:rerun-if-changed=sqlite3/bindgen_bundled_version.rs");
+            #[cfg(feature = "pointbreak-private-abi")]
+            super::check_private_compiler(&cfg.get_compiler());
+        }
         cfg.compile(lib_name);
 
         println!("cargo:lib_dir={out_dir}");
     }
-
-    fn env(name: &str) -> Option<OsString> {
-        let prefix = env::var("TARGET").unwrap().to_uppercase().replace('-', "_");
-        let prefixed = format!("{prefix}_{name}");
-        let var = env::var_os(prefixed);
-
-        match var {
-            None => env::var_os(name),
-            _ => var,
-        }
-    }
-
-    fn find_openssl_dir(_host: &str, _target: &str) -> Option<PathBuf> {
-        let openssl_dir = env("OPENSSL_DIR");
-        openssl_dir.map(PathBuf::from)
-    }
 }
 
 fn env_prefix() -> &'static str {
-    if cfg!(any(feature = "sqlcipher", feature = "bundled-sqlcipher")) {
-        "SQLCIPHER"
-    } else {
-        "SQLITE3"
-    }
+    "SQLITE3"
 }
 
 fn lib_name() -> &'static str {
-    if cfg!(any(feature = "sqlcipher", feature = "bundled-sqlcipher")) {
-        "sqlcipher"
-    } else {
-        "sqlite3"
-    }
+    "sqlite3"
 }
 
 pub enum HeaderLocation {
@@ -392,11 +473,8 @@ mod build_linked {
 
     pub fn main(_out_dir: &str, out_path: &Path) {
         let header = find_sqlite();
-        if (cfg!(any(
-            feature = "bundled_bindings",
-            feature = "bundled",
-            feature = "bundled-sqlcipher"
-        )) || (win_target() && cfg!(feature = "bundled-windows")))
+        if (cfg!(any(feature = "bundled_bindings", feature = "bundled"))
+            || (win_target() && cfg!(feature = "bundled-windows")))
             && !cfg!(feature = "buildtime_bindgen")
         {
             // Generally means the `bundled_bindings` feature is enabled.
@@ -412,7 +490,7 @@ mod build_linked {
 
     #[cfg(not(feature = "loadable_extension"))]
     fn find_link_mode() -> &'static str {
-        // If the user specifies SQLITE3_STATIC (or SQLCIPHER_STATIC), do static
+        // If the user specifies SQLITE3_STATIC, do static
         // linking, unless it's explicitly set to 0.
         match &env::var(format!("{}_STATIC", env_prefix())) {
             Ok(v) if v != "0" => "static",
@@ -431,9 +509,7 @@ mod build_linked {
         }
 
         // dependents can access `DEP_SQLITE3_LINK_TARGET` (`sqlite3` being the
-        // `links=` value in our Cargo.toml) to get this value. This might be
-        // useful if you need to ensure whatever crypto library sqlcipher relies
-        // on is available, for example.
+        // `links=` value in our Cargo.toml) to get this value.
         #[cfg(not(feature = "loadable_extension"))]
         println!("cargo:link-target={link_lib}");
 
@@ -596,9 +672,6 @@ mod bindings {
                 .blocklist_function("sqlite3_prepare");
         }
 
-        if cfg!(any(feature = "sqlcipher", feature = "bundled-sqlcipher")) {
-            bindings = bindings.clang_arg("-DSQLITE_HAS_CODEC");
-        }
         if cfg!(feature = "unlock_notify") {
             bindings = bindings.clang_arg("-DSQLITE_ENABLE_UNLOCK_NOTIFY");
         }

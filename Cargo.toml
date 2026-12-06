@@ -1,12 +1,12 @@
 [package]
-name = "rusqlite"
+name = "pointbreak-rusqlite"
 # Note: Update version in README.md when you change this.
-version = "0.40.1"
+version = "0.40.1-pb.1"
 authors = ["The rusqlite developers"]
 edition = "2021"
-description = "Ergonomic wrapper for SQLite"
-repository = "https://github.com/rusqlite/rusqlite"
-documentation = "https://docs.rs/rusqlite/"
+description = "Pointbreak fork of rusqlite pinned to its patched SQLite provider"
+repository = "https://github.com/withpointbreak/rusqlite"
+documentation = "https://docs.rs/pointbreak-rusqlite/"
 readme = "README.md"
 keywords = ["sqlite", "database", "ffi"]
 license = "MIT"
@@ -51,12 +51,6 @@ functions = []
 trace = []
 # Use bundled SQLite sources (instead of the one provided by your OS / distribution)
 bundled = ["libsqlite3-sys?/bundled", "modern_sqlite"]
-# Use SQLCipher instead of SQLite
-bundled-sqlcipher = ["libsqlite3-sys?/bundled-sqlcipher", "bundled"]
-bundled-sqlcipher-vendored-openssl = [
-    "libsqlite3-sys?/bundled-sqlcipher-vendored-openssl",
-    "bundled-sqlcipher",
-]
 buildtime_bindgen = ["libsqlite3-sys?/buildtime_bindgen", "sqlite-wasm-rs?/bindgen"]
 # sqlite3_limit
 limits = []
@@ -69,7 +63,6 @@ preupdate_hook = ["libsqlite3-sys?/preupdate_hook", "hooks"]
 # u64, usize, NonZeroU64, NonZeroUsize
 fallible_uint = []
 i128_blob = []
-sqlcipher = ["libsqlite3-sys?/sqlcipher"]
 # SQLITE_ENABLE_UNLOCK_NOTIFY
 unlock_notify = ["libsqlite3-sys?/unlock_notify"]
 # if not SQLITE_OMIT_VIRTUALTABLE
@@ -175,10 +168,10 @@ smallvec = "1.6.1"
 rusqlite-macros = { path = "rusqlite-macros", version = "0.4.3", optional = true }
 
 [target.'cfg(not(all(target_family = "wasm", target_os = "unknown")))'.dependencies]
-libsqlite3-sys = { path = "libsqlite3-sys", version = "0.38.1" }
+libsqlite3-sys = { path = "libsqlite3-sys", package = "pointbreak-libsqlite3-sys", version = "=0.38.1-pb.1" }
 
 [target.'cfg(all(target_family = "wasm", target_os = "unknown"))'.dependencies]
-libsqlite3-sys = { path = "libsqlite3-sys", version = "0.38.1", optional = true }
+libsqlite3-sys = { path = "libsqlite3-sys", package = "pointbreak-libsqlite3-sys", version = "=0.38.1-pb.1", optional = true }
 sqlite-wasm-rs = { version = "0.5.1", default-features = false, optional = true }
 chrono = { version = "0.4.42", optional = true, default-features = false, features = ["wasmbind"] }
 jiff = { version = "0.2", optional = true, default-features = false, features = ["js"] }

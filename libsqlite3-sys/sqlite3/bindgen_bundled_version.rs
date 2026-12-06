@@ -3675,3 +3675,119 @@ pub struct fts5_api {
         ) -> ::core::ffi::c_int,
     >,
 }
+
+// Hand-maintained declarations for the versioned bundled native ownership ABI.
+#[cfg(feature = "pointbreak-private-abi")]
+mod pointbreak_private_abi {
+    use super::{sqlite3, sqlite3_uint64};
+    use ::core::ffi::{c_char, c_int, c_uint, c_void};
+
+    pub const SQLITE_PB_ABI_VERSION: c_uint = 1;
+    pub const SQLITE_PB_CAP_NATIVE_OWNERSHIP: sqlite3_uint64 = 0x01;
+    pub const SQLITE_PB_CAP_EARLY_CONTEXT: sqlite3_uint64 = 0x02;
+    pub const SQLITE_PB_CAP_READONLY_SHM: sqlite3_uint64 = 0x04;
+    pub const SQLITE_PB_CAP_NO_PERSISTENT_MUTATION: sqlite3_uint64 = 0x08;
+    pub const SQLITE_PB_CAP_EXPLICIT_FINISH: sqlite3_uint64 = 0x10;
+    pub const SQLITE_PB_CAP_WRITER_BARRIER: sqlite3_uint64 = 0x20;
+    pub const SQLITE_PB_CAP_QUALIFICATION: sqlite3_uint64 = 0x40;
+    pub const SQLITE_PB_CAP_NO_RETRY_BINDING: sqlite3_uint64 = 0x80;
+    pub const SQLITE_PB_CAP_APPEND_PROTOCOL: sqlite3_uint64 = 0x100;
+    pub const SQLITE_PB_ROLE_MASK_ALL: c_uint = 0x3e;
+    pub const SQLITE_PB_ROLE_MAIN: c_uint = 1;
+    pub const SQLITE_PB_ROLE_WAL: c_uint = 2;
+    pub const SQLITE_PB_ROLE_SHM_MAPPING: c_uint = 3;
+    pub const SQLITE_PB_ROLE_SHM_LOCK: c_uint = 4;
+    pub const SQLITE_PB_ROLE_MAIN_JOURNAL: c_uint = 5;
+    pub const SQLITE_PB_NATIVE_FD: c_uint = 1;
+    pub const SQLITE_PB_NATIVE_WIN_HANDLE: c_uint = 2;
+    pub const SQLITE_PB_PHASE_ADMIT: c_uint = 1;
+    pub const SQLITE_PB_PHASE_VISIT: c_uint = 2;
+    pub const SQLITE_PB_PHASE_RETIRE: c_uint = 3;
+    pub const SQLITE_PB_PROFILE_SELECTED_H0: c_uint = 1;
+    pub const SQLITE_PB_PROFILE_CREATE_INIT: c_uint = 2;
+    pub const SQLITE_PB_PROFILE_REOPEN_INIT: c_uint = 3;
+    pub const SQLITE_PB_PROFILE_CERTIFY: c_uint = 4;
+    pub const SQLITE_PB_PROFILE_READY_RESUME: c_uint = 5;
+    pub const SQLITE_PB_PROFILE_SCHEMA_EMPTY_BEFORE_CREATE: c_uint = 6;
+    pub const SQLITE_PB_PROFILE_ORDINARY_READ_SNAPSHOT: c_uint = 7;
+    pub const SQLITE_PB_PROFILE_NATIVE_DURABILITY_FIXTURE: c_uint = 8;
+    pub const SQLITE_PB_PROFILE_APPEND: c_uint = 9;
+    pub const SQLITE_PB_PROFILE_RECONCILE: c_uint = 10;
+
+    #[repr(C)]
+    pub struct sqlite3_pb_native_v1 {
+        pub struct_size: c_uint,
+        pub role: c_uint,
+        pub kind: c_uint,
+        pub phase: c_uint,
+        pub handle: sqlite3_uint64,
+        pub generation: sqlite3_uint64,
+    }
+    #[repr(C)]
+    pub struct sqlite3_pb_options_v1 {
+        pub struct_size: c_uint,
+        pub abi_version: c_uint,
+        pub profile: c_uint,
+        pub flags: c_uint,
+        pub context: *mut c_void,
+        pub xNative: Option<
+            unsafe extern "C" fn(*mut c_void, *const sqlite3_pb_native_v1) -> c_int,
+        >,
+        pub xTerminal: Option<unsafe extern "C" fn(*mut c_void, c_int)>,
+        pub reserved: [c_uint; 4],
+    }
+    #[repr(C)]
+    pub struct sqlite3_pb_finish_v1 {
+        pub struct_size: c_uint,
+        pub abi_version: c_uint,
+        pub detached_roles: c_uint,
+        pub shared_roles: c_uint,
+        pub closed_roles: c_uint,
+        pub first_error: c_int,
+        pub generation: sqlite3_uint64,
+    }
+    #[repr(C)]
+    pub struct sqlite3_pb_abi_v1 {
+        pub struct_size: c_uint,
+        pub abi_version: c_uint,
+        pub options_size: c_uint,
+        pub native_size: c_uint,
+        pub finish_size: c_uint,
+        pub pointer_bits: c_uint,
+        pub capabilities: sqlite3_uint64,
+    }
+
+    // Opens refuse incomplete capabilities; finish never skips owned cleanup.
+    extern "C" {
+        pub fn sqlite3_pb_reader_abi_v1() -> *const sqlite3_pb_abi_v1;
+        pub fn sqlite3_pb_reader_open_v1(
+            path: *const c_char,
+            options: *const sqlite3_pb_options_v1,
+            db: *mut *mut sqlite3,
+        ) -> c_int;
+        pub fn sqlite3_pb_reader_visit_v1(db: *mut sqlite3, roles: c_uint) -> c_int;
+        pub fn sqlite3_pb_reader_finish_v1(
+            db: *mut *mut sqlite3,
+            finish: *mut sqlite3_pb_finish_v1,
+        ) -> c_int;
+        pub fn sqlite3_pb_writer_open_v1(
+            path: *const c_char,
+            options: *const sqlite3_pb_options_v1,
+            db: *mut *mut sqlite3,
+        ) -> c_int;
+        pub fn sqlite3_pb_writer_visit_v1(db: *mut sqlite3, roles: c_uint) -> c_int;
+        pub fn sqlite3_pb_writer_barrier_v1(db: *mut sqlite3, flags: c_uint) -> c_int;
+        pub fn sqlite3_pb_writer_finish_v1(
+            db: *mut *mut sqlite3,
+            finish: *mut sqlite3_pb_finish_v1,
+        ) -> c_int;
+        #[cfg(feature = "pointbreak-qualification")]
+        pub fn sqlite3_pb_observer_open_v1(
+            path: *const c_char,
+            options: *const sqlite3_pb_options_v1,
+            db: *mut *mut sqlite3,
+        ) -> c_int;
+    }
+}
+#[cfg(feature = "pointbreak-private-abi")]
+pub use pointbreak_private_abi::*;
